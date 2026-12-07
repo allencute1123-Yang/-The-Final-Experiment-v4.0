@@ -2230,7 +2230,7 @@ function initHub3D() {
   window.addEventListener('mousemove', e => {
     if (!hubVisible || hubModalOpen) return;
     if (hubFirstPerson) {
-      const sensitivity = 0.0022;
+      const hs0 = (typeof hubSens === 'function' ? hubSens() : 1), sensitivity = 0.0022 * hs0;   // 鏡頭靈敏度（設定 → 系統）
       if (document.pointerLockElement === hubRenderer.domElement) {
         // 過濾鎖定瞬間瀏覽器偶發的異常大位移
         if (Math.abs(e.movementX) < 260 && Math.abs(e.movementY) < 260) {
@@ -2241,8 +2241,8 @@ function initHub3D() {
         if (hubLastMouseX !== null) {
           const mx = e.clientX - hubLastMouseX;
           const my = e.clientY - hubLastMouseY;
-          hubFpTargetYaw -= mx * 0.0032;
-          hubFpTargetPitch = Math.max(-1.22, Math.min(1.22, hubFpTargetPitch - my * 0.0028));
+          hubFpTargetYaw -= mx * 0.0032 * hs0;
+          hubFpTargetPitch = Math.max(-1.22, Math.min(1.22, hubFpTargetPitch - my * 0.0028 * hs0));
         }
         hubLastMouseX = e.clientX;
         hubLastMouseY = e.clientY;
@@ -3422,4 +3422,23 @@ function hubPlus2Refresh() {
   initHub3D = function () { _initHub3DQ(); try { hubPlus2Build(); requestAnimationFrame(hubPlus2Tick); } catch (e) { console.warn(e); } };
   const _showHub3DQ = showHub3D;
   showHub3D = function () { _showHub3DQ(); hubPlus2Refresh(); };
+}
+
+// =====================================================================
+// 擴充三：回憶之門加入「IF 線・實驗體戰爭（無盡模式）」
+// =====================================================================
+{
+  const _openRushP3 = openHubRushModal;
+  openHubRushModal = function () {
+    _openRushP3();
+    const box = document.getElementById('hub-modal-content'); if (!box) return;
+    const ok = !!HUB_SAVE.ch3Clear, I = (typeof META !== 'undefined' && META.ifw) || { best: 0, merit: 0 };
+    const d = document.createElement('div');
+    d.style.cssText = 'margin:8px 0 6px;padding:12px;border:1px solid #8a6a3a;border-radius:8px;background:rgba(60,40,20,.35)';
+    d.innerHTML = `<div style="display:flex;align-items:center;justify-content:space-between;gap:10px">
+      <span style="color:${ok ? '#ffd27a' : '#8a7a6a'};font-size:17px">🎖 IF 線・實驗體戰爭（無盡模式）<br>
+      <span style="font-size:12px;color:#c8a888">${ok ? '如果，我早出生了幾年——和年輕的父親一起守住戰壕。最佳 ' + I.best + ' 波・累計軍功 ' + I.merit : '通關第三章後開放'}</span></span>
+      ${ok ? `<button class="hub-btn" onclick="closeHubModal();ifStart()">出發</button>` : '<span style="color:#8a7a6a">🔒</span>'}</div>`;
+    const title = box.querySelector('.hub-modal-title'); if (title && title.nextSibling) box.insertBefore(d, title.nextSibling.nextSibling); else box.appendChild(d);
+  };
 }

@@ -7854,3 +7854,797 @@ keyPressed = function () {
   if (st === 'credits') { if (keyCode === TAB || keyCode === ESCAPE || key === 'Tab') creditsFinish(); return false; }
   return _keyPressedX();
 };
+
+
+// =====================================================================
+//  滑鼠按鍵也能綁定（左／中／右鍵、側鍵）＋ 臥室第一人稱鏡頭靈敏度 ＋ 製作名單後直接回臥室
+// =====================================================================
+const MOUSE_CODE = b => 1001 + b;                                      // 0 左鍵 → 1001、1 中鍵 → 1002、2 右鍵 → 1003、3/4 側鍵 → 1004/1005
+const MOUSE_NAME = { 1001: '滑鼠左鍵', 1002: '滑鼠中鍵', 1003: '滑鼠右鍵', 1004: '滑鼠側鍵（後）', 1005: '滑鼠側鍵（前）' };
+const _keyNameI = keyName;
+keyName = function (c) { return MOUSE_NAME[c] || _keyNameI(c); };
+function mouseBound(code) { for (const a in SET.bind) if (SET.bind[a] === code) return a; return null; }
+const PLAY_ST = ['battle', 'nb', 'run', 'z3', 'tr'];
+if (typeof window !== 'undefined' && window.addEventListener) {
+  window.addEventListener('mousedown', e => {
+    if (SET.wait) {                                                     // 改鍵等待中：按下的滑鼠鍵就是新按鍵
+      if (e.target && e.target.closest && e.target.closest('[data-b]') && e.button === 0) return;   // 點「更改」本身不算
+      e.preventDefault(); e.stopPropagation();
+      const c = MOUSE_CODE(e.button), a = SET.wait;
+      for (const o in SET.bind) if (o !== a && SET.bind[o] === c) SET.bind[o] = SET.bind[a];
+      SET.bind[a] = c; setSave(); SET.wait = null; setRender(); return;
+    }
+    if (SET.open || st === 'hub' || !PLAY_ST.includes(st)) return;
+    const c = MOUSE_CODE(e.button); if (!mouseBound(c)) return;
+    e.preventDefault(); e.stopPropagation();                            // 綁定的滑鼠鍵：當成鍵盤按鍵送進遊戲
+    PK.add(c); aud();
+    try { window.keyCode = c; window.key = ''; keyPressed(); } catch (err) {}
+  }, true);
+  window.addEventListener('mouseup', e => { PK.delete(MOUSE_CODE(e.button)); }, true);
+  window.addEventListener('contextmenu', e => {
+    if (SET.wait || (!SET.open && PLAY_ST.includes(st) && mouseBound(1003))) e.preventDefault();
+  }, true);
+  window.addEventListener('auxclick', e => { if (!SET.open && PLAY_ST.includes(st) && mouseBound(MOUSE_CODE(e.button))) e.preventDefault(); }, true);
+}
+
+// ---------- 臥室鏡頭靈敏度（設定 → 系統） ----------
+META.fx.sens = META.fx.sens || 1;
+{ const o = saveRead(); if (o && o.fx && o.fx.sens) META.fx.sens = o.fx.sens; }
+function hubSens() { return META.fx.sens || 1; }
+const _setRenderI = setRender;
+setRender = function () {
+  _setRenderI();
+  if (!SET.el) return;
+  if (SET.tab === 'ctrl') {
+    const body = SET.el.querySelector('.body'), n = document.createElement('div');
+    n.className = 'note'; n.textContent = '按下「更改」後，可以按鍵盤按鍵，也可以按滑鼠左鍵、右鍵、中鍵或側鍵。按 Esc 取消。';
+    body.appendChild(n);
+  }
+  if (SET.tab !== 'sys') return;
+  const body = SET.el.querySelector('.body'), div = document.createElement('div'), v = Math.round(hubSens() * 100);
+  div.innerHTML = `<div class="row"><span>臥室第一人稱鏡頭靈敏度</span><input type="range" min="20" max="300" step="5" value="${v}" id="set-sens"><span style="width:44px;text-align:right" id="set-sensv">${v}%</span></div>`;
+  const rows = body.querySelectorAll('.row'), ref = rows[3] || null; body.insertBefore(div, ref ? ref.nextSibling : null);
+  const r = div.querySelector('#set-sens'); r.oninput = () => { META.fx.sens = r.value / 100; div.querySelector('#set-sensv').textContent = r.value + '%'; saveGame(); };
+};
+
+// ---------- 製作名單播完：直接回臥室 ----------
+creditsFinish = function () {
+  if (st !== 'credits') return;
+  st = 'end';                                                           // 先讓 hubFinish 以「通關」處理
+  if (!hubFinish(true)) _ch3Part3EndX();                                 // 不是從臥室進來的（沒有 3D 臥室）才顯示結束畫面
+};
+
+
+// =====================================================================
+//  IF 線・無盡模式「實驗體戰爭」（第一期）
+//  如果主角早出生幾年——身為互幫互助團的一員，與年輕的父親並肩守住戰壕。
+//  ・一波一波守戰線，每 5 波一隻 BOSS「鐵棺」，難度無限往上
+//  ・補給站答題：答對自選強化（連對有機會出稀有），答錯也會拿到一個隨機強化，不卡關
+//  ・戰地無線電：戰鬥中限時答題，答對呼叫砲擊，答錯敵軍增援
+//  ・新敵人：縫合兵、軍犬實驗體、毒氣兵、自走地雷；第 6 波起混入自爆／盾兵／狙擊
+//  ・這條時間線沒有白色長刃：主角只握著一把黑色大劍，穿互助團的軍裝
+// =====================================================================
+const IFW = { on: false, wave: 0, ph: 'off', kills: 0, qn: 0, qok: 0, streak: 0, ups: {}, q: null, cards: null, radio: null, radioT: 0, arty: null, gas: [], rocks: [], waves: [], endT: 0, used: new Set(), redo: [], res: null, bossN: 0, t: 0 };
+META.ifw = META.ifw || { best: 0, merit: 0, runs: 0, qok: 0 };
+{ const o = saveRead(); if (o && o.ifw) META.ifw = Object.assign(META.ifw, o.ifw); }
+const _saveGameIF = saveGame;
+saveGame = function () { _saveGameIF(); try { const o = saveRead() || {}; o.ifw = META.ifw; localStorage.setItem(SAVE_KEY, JSON.stringify(o)); } catch (e) {} };
+ACH.push({ id: 'if10', icon: '🎖', name: '老兵', desc: 'IF 線撐過第 10 波', tok: 50 }, { id: 'if25', icon: '🏵', name: '不倒的戰線', desc: 'IF 線撐過第 25 波', tok: 120 }, { id: 'ifq100', icon: '📻', name: '通訊兵', desc: 'IF 線累計答對 100 題', tok: 80 });
+
+// ---------- 題目：從題庫抽，答錯的會在幾題後再出現 ----------
+function ifPickQ() {
+  for (let i = 0; i < IFW.redo.length; i++) if (IFW.redo[i].wait-- <= 0) return IFW.redo.splice(i, 1)[0].q;
+  const all = []; QB.forEach((pool, s) => pool.forEach((q, k) => all.push([s, k, q])));
+  let cand = all.filter(a => !IFW.used.has(a[0] + ':' + a[1])); if (!cand.length) { IFW.used.clear(); cand = all; }
+  const [s, k, q] = cand[Math.floor(Math.random() * cand.length)]; IFW.used.add(s + ':' + k);
+  return { s, q: q[0], ans: q[1], o: q.slice(1, 5).sort(() => Math.random() - .5), exp: q[5] || (typeof QEXP !== 'undefined' && QEXP[q[0]]) || '' };
+}
+function ifAnswer(Q, i) {
+  const ok = Q.o[i] === Q.ans; IFW.qn++;
+  if (ok) { IFW.qok++; IFW.streak++; META.ifw.qok++; if (META.ifw.qok >= 100) achUnlock('ifq100'); sfx('pick'); }
+  else { IFW.streak = 0; sfx('hit'); IFW.redo.push({ q: Q, wait: 2 + Math.floor(Math.random() * 3) });
+    WRONG.push({ s: SUBJ[Q.s] || '', q: Q.q, ans: Q.ans, mine: i >= 0 ? Q.o[i] : '（時間到）', w: Q.o.filter(x => x !== Q.ans), e: Q.exp || '' }); }
+  return ok;
+}
+
+// ---------- 強化 ----------
+const IF_UP = [
+  { id: 'atk', n: '鋒利刀刃', d: r => '攻擊力 +' + (r ? 30 : 18) + '%', f: r => { P.atk = Math.round(P.atk * (r ? 1.3 : 1.18)); } },
+  { id: 'hp', n: '強韌體魄', d: r => '最大生命 +' + (r ? 40 : 25) + '，並回復同等生命', f: r => { const v = r ? 40 : 25; P.mhp += v; P.hp = Math.min(P.mhp, P.hp + v); } },
+  { id: 'heal', n: '戰地急救', d: r => '回復 ' + (r ? 100 : 50) + '% 生命', f: r => { P.hp = Math.min(P.mhp, P.hp + P.mhp * (r ? 1 : .5)); } },
+  { id: 'en', n: '鳳凰之息', d: r => '火鳳凰能量上限 +' + (r ? 35 : 20) + '，並補滿', f: r => { P.men += r ? 35 : 20; P.en = P.men; } },
+  { id: 'vamp', n: '嗜血', d: r => '每擊殺一隻敵人，回復 ' + (r ? 6 : 3) + ' 生命', f: r => { IFW.ups.vamp = (IFW.ups.vamp || 0) + (r ? 6 : 3); } },
+  { id: 'crit', n: '要害打擊', d: r => (r ? 22 : 12) + '% 機率造成雙倍傷害', f: r => { IFW.ups.crit = Math.min(.6, (IFW.ups.crit || 0) + (r ? .22 : .12)); } },
+  { id: 'wave', n: '震盪劍氣', d: r => '三連擊的最後一擊放出劍氣' + (r ? '（傷害加倍）' : ''), f: r => { IFW.ups.wave = (IFW.ups.wave || 0) + (r ? 2 : 1); } },
+  { id: 'dodge', n: '疾風步', d: r => '閃避冷卻 -' + (r ? 35 : 20) + '%', f: r => { IFW.ups.dodge = Math.min(.6, (IFW.ups.dodge || 0) + (r ? .35 : .2)); } },
+  { id: 'dr', n: '鐵壁', d: r => '受到的傷害 -' + (r ? 20 : 12) + '%', f: r => { IFW.ups.dr = Math.min(.6, (IFW.ups.dr || 0) + (r ? .2 : .12)); } },
+  { id: 'shield', n: '防彈背心', d: r => '護盾上限 +' + (r ? 35 : 20) + '，並補滿', f: r => { P.dmax += r ? 35 : 20; P.def = P.dmax; } },
+  { id: 'supply', n: '補給專家', d: r => '之後每次補給額外回復 ' + (r ? 30 : 15) + ' 生命', f: r => { IFW.ups.supply = (IFW.ups.supply || 0) + (r ? 30 : 15); } },
+  { id: 'arty', n: '砲兵聯絡官', d: r => '無線電砲擊傷害 +' + (r ? 80 : 40) + '%', f: r => { IFW.ups.arty = (IFW.ups.arty || 0) + (r ? .8 : .4); } },
+];
+function ifCards(rareChance) {
+  const pool = IF_UP.slice().sort(() => Math.random() - .5).slice(0, 3);
+  return pool.map(u => ({ u, r: Math.random() < rareChance }));
+}
+function ifApply(c) { c.u.f(c.r); IFW.ups[c.u.id + '_n'] = (IFW.ups[c.u.id + '_n'] || 0) + 1; pops.push({ x: P.x, y: P.y - 30, t: 0, s: (c.r ? '★' : '') + c.u.n, c: c.r ? '#ffd24a' : '#9fffb0' }); sfx('pick'); burst(P.x, P.y - 12, 30, c.r ? ['#ffd24a', '#ffffff'] : ['#9fffb0', '#ffffff'], 70); }
+
+// ---------- 敵人 ----------
+const _mkEnIF = mkEn;
+mkEn = function (tp, d) {
+  const e = _mkEnIF(tp, d);
+  if (tp === 'zs') Object.assign(e, { hp: 170, mhp: 170, w: 12, h: 18, v: 17 });
+  else if (tp === 'zd') Object.assign(e, { hp: 55, mhp: 55, w: 14, h: 8, v: 62, lunge: 0, lcd: 1.5 });
+  else if (tp === 'zg') Object.assign(e, { hp: 95, mhp: 95, w: 11, h: 15, v: 19, gcd: 2 + Math.random() * 2 });
+  else if (tp === 'zm') Object.assign(e, { hp: 30, mhp: 30, w: 8, h: 4, v: 30, fuse: 0 });
+  else if (tp === 'zb') Object.assign(e, { hp: 1100, mhp: 1100, w: 28, h: 34, v: 15, arm: 380, armMax: 380, ai: 'walk', aT: 2, y: GY });
+  return e;
+};
+function ifSpawnWave(n) {
+  const boss = n % 5 === 0, list = [];
+  const cnt = Math.min(20, 4 + Math.floor(n * 1.3));
+  const types = ['zs', 'zd', 'zd', 'zg', 'zm'].concat(n >= 4 ? ['zs', 'zg'] : []).concat(n >= 6 ? ['k', 'sh', 'sn'] : []).concat(n >= 10 ? ['b'] : []);
+  for (let i = 0; i < (boss ? Math.floor(cnt / 2) : cnt); i++) list.push(types[Math.floor(Math.random() * types.length)]);
+  if (boss) { list.push('zb'); IFW.bossN++; }
+  En = []; const k = 1 + .09 * (n - 1);
+  list.forEach((tp, i) => { const e = mkEn(tp, .4 + i * (boss ? .35 : .45)); e.x = i % 2 ? 272 : 16; if (tp === 'zb') { e.x = 250; e.st = 1.2; const bk = 1 + .45 * (IFW.bossN - 1); e.hp = e.mhp = Math.round(e.mhp * bk * k); e.arm = e.armMax = Math.round(e.armMax * bk); } else { e.hp = e.mhp = Math.round(e.mhp * k); } En.push(e); });
+}
+function ifEnemyAI(e, dt) {
+  const dx = P.x - e.x, ad = Math.abs(dx);
+  if (e.tp === 'zs') { e.dt = 9; e.d = Math.sign(dx) || 1; e.v = ad < 12 ? 0 : 17; }
+  else if (e.tp === 'zd') { e.dt = 9; e.d = Math.sign(dx) || 1; e.lcd -= dt;
+    if (e.lunge > 0) { e.lunge -= dt; e.v = 150; } else { e.v = 58; if (e.lcd <= 0 && ad < 60) { e.lunge = .35; e.lcd = 1.8 + Math.random(); sfx('swing'); } } }
+  else if (e.tp === 'zg') { e.dt = 9; e.d = Math.sign(dx) || 1; e.v = ad < 30 ? 0 : 19; e.gcd -= dt;
+    if (e.gcd <= 0) { e.gcd = 3.5 + Math.random() * 2; IFW.gas.push({ x: e.x + e.d * 10, t: 4.5, r: 20 }); sfx('tele'); } }
+  else if (e.tp === 'zm') { e.dt = 9; e.d = Math.sign(dx) || 1; e.v = e.fuse > 0 ? 0 : 30;
+    if (!e.fuse && ad < 14) e.fuse = .35;
+    if (e.fuse > 0) { e.fuse -= dt; if (e.fuse <= 0) { e.hp = 0; sh = Math.max(sh, 4); sfx('boom'); burst(e.x, GY - 4, 40, ['#ff6a1f', '#ffd24a', '#3a3028'], 90); if (ad < 24 && P.y > GY - 20 && P.inv <= 0) hitPlayer(18); } } }
+  else if (e.tp === 'zb') ifBossAI(e, dt, dx, ad);
+}
+function ifBossAI(e, dt, dx, ad) {
+  e.dt = 9; e.aT -= dt;
+  if (e.ai === 'walk') { e.d = Math.sign(dx) || 1; e.v = ad < 30 ? 0 : 15;
+    if (e.aT <= 0) { const r = Math.random(); e.ai = r < .38 ? 'slamW' : r < .7 ? 'chargeW' : 'throwW'; e.aT = e.ai === 'slamW' ? .8 : e.ai === 'chargeW' ? .6 : .7; e.v = 0; sfx('tele'); } }
+  else if (e.ai === 'slamW') { e.v = 0; if (e.aT <= 0) { e.ai = 'walk'; e.aT = 2 + Math.random(); sh = 8; sfx('boom');
+      for (const s of [-1, 1]) IFW.rocks.push({ k: 'wave', x: e.x + s * 14, d: s, t: 1.6 }); burst(e.x, GY - 2, 50, ['#8a7060', '#5a4a40', '#ffd24a'], 110); } }
+  else if (e.ai === 'chargeW') { e.v = 0; e.d = Math.sign(dx) || 1; if (e.aT <= 0) { e.ai = 'charge'; e.aT = .8; sfx('swing3'); } }
+  else if (e.ai === 'charge') { e.v = 165; if (Math.random() < .5) parts.push({ x: e.x - e.d * 12, y: GY - 2, vx: -e.d * 40, vy: -20, l: .4, m: .4, c: '#8a7060', s: 2, g: 60 });
+    if (P.inv <= 0 && Math.abs(e.x - P.x) < 18 && P.y > GY - 30) hitPlayer(26);
+    if (e.aT <= 0 || e.x <= 12 || e.x >= 276) { e.ai = 'walk'; e.aT = 1.8 + Math.random(); sh = Math.max(sh, 4); } }
+  else if (e.ai === 'throwW') { e.v = 0; if (e.aT <= 0) { e.ai = 'walk'; e.aT = 2.2 + Math.random();
+      for (let i = 0; i < 3; i++) { const tx = constrain(P.x + (i - 1) * 26 + (Math.random() - .5) * 10, 12, 276), T = .9 + i * .12; IFW.rocks.push({ k: 'rock', x0: e.x, y0: GY - 30, tx, T, t: 0 }); } sfx('swing'); } }
+  if (e.arm > 0 && e.d) e.face = e.d;
+}
+
+// ---------- 開始 / 結束 ----------
+function ifStart() {
+  if (typeof hideHub3D === 'function') hideHub3D();
+  aud(); reset(); HUBCH = 0; TEAR = .6; try { hubActiveInteract = null; } catch (e) {}
+  Object.assign(IFW, { on: true, wave: 0, ph: 'intro', kills: 0, qn: 0, qok: 0, streak: 0, ups: {}, q: null, cards: null, radio: null, radioT: 0, arty: null, gas: [], rocks: [], waves: [], endT: 0, redo: [], res: null, bossN: 0 });
+  IFW.used = new Set(); WRONG = []; META.ifw.runs++;
+  P.hp = P.mhp; P.en = P.men; P.def = P.dmax;
+  cutStart('ifIntro');
+}
+function ifWave() {
+  IFW.wave++; IFW.ph = IFW.wave % 5 === 0 ? 'boss' : 'fight'; IFW.radioT = 0; IFW.radio = null; IFW.gas = []; IFW.rocks = [];
+  MYS = true; FD = 1; M = null; st = 'nb'; nbT = 0; proj = []; Bl = []; P.y = GY; P.vy = 0; P.sw = -1; P.cast = -1; P.inv = .8;
+  ifSpawnWave(IFW.wave);
+  BN = IFW.ph === 'boss' ? '第 ' + IFW.wave + ' 波・重裝實驗體「鐵棺」' : '第 ' + IFW.wave + ' 波'; bannerT = 1.6; sfx('tele');
+}
+function ifSupply() {
+  IFW.ph = 'supply'; IFW.q = ifPickQ(); IFW.q.t = 0; IFW.q.sel = -1; IFW.cards = null; IFW.radio = null;
+  if (IFW.ups.supply) P.hp = Math.min(P.mhp, P.hp + IFW.ups.supply);
+  if (IFW.wave >= 10) achUnlock('if10'); if (IFW.wave >= 25) achUnlock('if25');
+  if (IFW.wave > META.ifw.best) META.ifw.best = IFW.wave;
+}
+function ifEnd() {
+  const merit = IFW.kills + IFW.wave * 10 + IFW.qok * 5;
+  META.ifw.merit += merit; const best = IFW.wave - 1 >= META.ifw.best;
+  META.ifw.best = Math.max(META.ifw.best, IFW.wave - 1);
+  IFW.res = { wave: IFW.wave, kills: IFW.kills, qn: IFW.qn, qok: IFW.qok, merit, best }; IFW.endT = 0; IFW.ph = 'result'; saveGame();
+}
+function ifReturn() {
+  IFW.on = false; IFW.ph = 'off'; MYS = false; reset(); st = 'hub'; FD = 0; saveGame();
+  try { hubActiveInteract = null; hubModalOpen = false; for (const k in hubKeys) hubKeys[k] = false; } catch (e) {}
+  setTimeout(() => { try { hubInteractLock = performance.now() + 1600; showHub3D(); } catch (e) {} }, 400);
+}
+CUTS.ifIntro = { bg: 'trench', L: [
+  { s: '如果——我早出生了幾年。' },
+  { s: '實驗體戰爭，第三年。互幫互助團・第七小隊，駐守東側戰壕。' },
+  { s: '那時候，我手上只有一把刀。那時候，他還不是「F-01」。', fx: () => { sfx('tele'); } },
+  { w: '年輕的父親', s: '新來的？別發呆，把刀握緊。' },
+  { w: '年輕的父親', s: '今天的目標只有一個——活下來。' },
+  { w: HERO, s: '……是，前輩。' },
+  { s: '鐵絲網外，第一波實驗體，正翻過彈坑爬過來。', fx: () => { sh = 5; sfx('boom'); } }],
+  done: () => ifWave() };
+
+// ---------- 接上原本的流程 ----------
+const _openRelicIF = openRelic;
+openRelic = function () { if (IFW.on) { if (IFW.ph === 'fight' || IFW.ph === 'boss') ifSupply(); return; } return _openRelicIF(); };
+const _updEnemiesIF = updEnemies;
+updEnemies = function (dt) {
+  if (!IFW.on) return _updEnemiesIF(dt);
+  for (const e of En) if (e.st <= 0 && ['zs', 'zd', 'zg', 'zm', 'zb'].includes(e.tp)) ifEnemyAI(e, dt);
+  for (const e of En) if (e.st <= 0) {                                   // 爆擊（要害打擊）＋ 鐵棺裝甲
+    if (e._ih !== undefined && e.hp < e._ih) {
+      let dmg = e._ih - e.hp;
+      if (e.tp === 'zb' && e.arm > 0) { const ab = dmg * .6; e.arm -= ab; e.hp += ab; dmg -= ab; if (e.arm <= 0) { pops.push({ x: e.x, y: e.y - 44, t: 0, s: '裝甲破碎！', c: '#ffd24a' }); burst(e.x, e.y - 18, 60, ['#9aa4b0', '#5a6470', '#ffffff'], 110); sh = 6; sfx('boom'); } }
+      if (IFW.ups.crit && Math.random() < IFW.ups.crit && dmg > 0) { e.hp -= dmg; pops.push({ x: e.x, y: e.y - e.h - 12, t: 0, s: '爆擊 ' + Math.round(dmg * 2), c: '#ff5a5a' }); }
+    }
+  }
+  const dying = En.filter(e => e.st <= 0 && e.hp <= 0).length;
+  _updEnemiesIF(dt);
+  if (dying) { IFW.kills += dying; if (IFW.ups.vamp) P.hp = Math.min(P.mhp, P.hp + IFW.ups.vamp * dying); }
+  for (const e of En) e._ih = e.hp;
+  ifHazards(dt);
+};
+function ifHazards(dt) {
+  for (let i = IFW.gas.length - 1; i >= 0; i--) { const g = IFW.gas[i]; g.t -= dt; g.tick = (g.tick || 0) - dt;
+    if (g.tick <= 0 && Math.abs(P.x - g.x) < g.r && P.y > GY - 22 && P.inv <= 0) { g.tick = .6; hitPlayer(6); }
+    if (g.t <= 0) IFW.gas.splice(i, 1); }
+  for (let i = IFW.rocks.length - 1; i >= 0; i--) { const r = IFW.rocks[i];
+    if (r.k === 'wave') { r.x += r.d * 125 * dt; r.t -= dt; if (!r.hit && Math.abs(r.x - P.x) < 7 && P.y > GY - 9 && P.inv <= 0) { r.hit = true; hitPlayer(22); } if (r.t <= 0 || r.x < 4 || r.x > 284) IFW.rocks.splice(i, 1); }
+    else { r.t += dt; if (r.t >= r.T) { IFW.rocks.splice(i, 1); burst(r.tx, GY - 3, 20, ['#8a7060', '#5a4a40'], 60); sh = Math.max(sh, 2); if (Math.abs(P.x - r.tx) < 12 && P.y > GY - 16 && P.inv <= 0) hitPlayer(16); } } }
+  for (let i = IFW.waves.length - 1; i >= 0; i--) { const w = IFW.waves[i]; w.x += w.d * 230 * dt; w.t -= dt;
+    for (const e of En) if (e.st <= 0 && !w.hit.has(e) && Math.abs(e.x - w.x) < e.w / 2 + 5) { w.hit.add(e); e.hp -= w.dm; e.f = .12; pops.push({ x: e.x, y: e.y - e.h - 6, t: 0, s: '' + w.dm, c: '#9fe8ff' }); }
+    if (w.t <= 0) IFW.waves.splice(i, 1); }
+  if (IFW.ups.wave && P.cb === 2 && P.sw > .15 && !IFW.waveOn) { IFW.waveOn = true; IFW.waves.push({ x: P.x + P.face * 10, d: P.face, t: .7, dm: Math.round(P.atk * 1.4 * IFW.ups.wave), hit: new Set() }); sfx('swing3'); }
+  if (P.sw < 0) IFW.waveOn = false;
+  if (IFW.arty) { const A = IFW.arty; A.t += dt;
+    while (A.n < A.shots.length && A.t > A.n * .18 + .5) { const x = A.shots[A.n++]; burst(x, GY - 6, 50, ['#ff6a1f', '#ffd24a', '#ffffff', '#3a3028'], 120); sh = Math.max(sh, 7); sfx('boom');
+      for (const e of En) if (e.st <= 0 && Math.abs(e.x - x) < 34) { const d = Math.round(P.atk * 4.5 * (1 + (IFW.ups.arty || 0))); e.hp -= d; e.f = .15; pops.push({ x: e.x, y: e.y - e.h - 6, t: 0, s: '砲擊 ' + d, c: '#ffb02e' }); } }
+    if (A.n >= A.shots.length && A.t > A.shots.length * .18 + 1) IFW.arty = null; }
+}
+function ifRadioTick(dt) {
+  if (IFW.ph !== 'fight' && IFW.ph !== 'boss' && IFW.ph !== 'church') return;
+  if (IFW.radio) { const R0 = IFW.radio; R0.t += dt; if (R0.done) { R0.dt += dt; if (R0.dt > 1.1) IFW.radio = null; } else if (R0.t > R0.T) ifRadioAns(-1); return; }
+  if (IFW.wave < 2 || !En.length) return;
+  IFW.radioT += dt; if (IFW.radioT > (IFW.ph === 'church' ? 20 : 28) + Math.random() * 6) { IFW.radioT = 0; const q = ifPickQ(); IFW.radio = Object.assign(q, { t: 0, T: 9 + Math.floor(q.q.length / 30), done: false, dt: 0, sel: -1 }); sfx('tele'); }
+}
+function ifRadioAns(i) {
+  const R0 = IFW.radio; if (!R0 || R0.done) return; R0.done = true; R0.sel = i; R0.ok = ifAnswer(R0, i);
+  if (R0.ok) { const xs = En.filter(e => e.st <= 0).map(e => e.x).slice(0, 6); while (xs.length < 4) xs.push(30 + Math.random() * 230); IFW.arty = { t: 0, n: 0, shots: xs }; pops.push({ x: P.x, y: P.y - 34, t: 0, s: '砲擊支援！', c: '#ffb02e' }); }
+  else { for (let k = 0; k < 3; k++) { const e = mkEn(['zs', 'zd', 'zg'][k], .3 + k * .3); e.x = k % 2 ? 272 : 16; e.hp = e.mhp = Math.round(e.mhp * (1 + .09 * (IFW.wave - 1))); En.push(e); } pops.push({ x: P.x, y: P.y - 34, t: 0, s: '敵軍增援！', c: '#ff5a5a' }); }
+}
+const _hitPlayerIF = hitPlayer;
+hitPlayer = function (d) { if (IFW.on && (P.pr || 0) <= 0) d = d * (1 + .045 * Math.max(0, IFW.wave - 1)) * (1 - (IFW.ups.dr || 0)); return _hitPlayerIF(d); };
+const _dodgeIF = dodge;
+dodge = function () { const r = _dodgeIF(); if (IFW.on && IFW.ups.dodge && P.dcd > 0) P.dcd *= (1 - IFW.ups.dodge); return r; };
+const _fileWantIF = fileWant;
+fileWant = function () {
+  if (!IFW.on) return _fileWantIF();
+  if (st === 'cut') return 'asylum';
+  if (IFW.ph === 'result' || st === 'lose') return 'sakura';
+  if (IFW.ph === 'supply') return 'train';
+  return IFW.ph === 'boss' ? 'emperor' : 'raw';
+};
+// 這條時間線：只有黑色大劍、互助團軍裝
+const _wSwordIF = wSword, _kSwordIF = kSword;
+wSword = function (hx, hy, a) { if (!IFW.on) return _wSwordIF(hx, hy, a); IFW.dk = true; _kSwordIF(hx, hy, a); IFW.dk = false; };
+kSword = function (hx, hy, a) { if (IFW.on && !IFW.dk) return; return _kSwordIF(hx, hy, a); };
+if (typeof getHubSkin2D === 'function') { const _ghs = getHubSkin2D; getHubSkin2D = function () { if (IFW.on) return { id: 'if_soldier', ct: '#4a5636', cs: '#2e3822', ch: '#6a7a4c', sc: '#8a2a2a', sch: '#b84a3a', blade: '#c8c8d0' }; return _ghs(); }; }
+
+// ---------- 敵人外觀 ----------
+const _enDraw1IF = enDraw1;
+enDraw1 = function (e) {
+  if (!['zs', 'zd', 'zg', 'zm', 'zb'].includes(e.tp)) return _enDraw1IF(e);
+  const x = Math.floor(e.x), y = Math.floor(e.y), f = e.f > 0, W2 = c => f ? '#ffffff' : c, a = drawingContext, d = e.d || 1, bob = Math.round(Math.sin(e.ph) * .6);
+  if (e.tp === 'zs') {                                                   // 縫合兵：灰綠皮膚、粗縫線、一隻腫大的手臂
+    R(null, x - 4, y - 15 + bob, 8, 13, W2('#5a6a4a')); R(null, x - 3, y - 20 + bob, 7, 6, W2('#6a7a58')); R(null, x - 1 + d, y - 18 + bob, 2, 1, '#ff3a3a');
+    for (let k = 0; k < 4; k++) R(null, x - 3 + k * 2, y - 10 + bob, 1, 1, '#2a2018'); R(null, x - 3, y - 11 + bob, 7, 1, '#2a2018');
+    R(null, x + d * 4 - (d < 0 ? 4 : 0), y - 14 + bob, 4, 11, W2('#7a6a5a')); R(null, x - d * 5 - (d > 0 ? 2 : 0), y - 13 + bob, 2, 8, W2('#5a6a4a'));
+    R(null, x - 3, y - 2, 2, 2, '#2a2a20'); R(null, x + 1, y - 2, 2, 2, '#2a2a20');
+  } else if (e.tp === 'zd') {                                            // 軍犬實驗體：金屬口罩、紅眼
+    const run = Math.floor(e.ph * 1.5) % 2, ly = e.lunge > 0 ? -3 : 0;
+    R(null, x - 7, y - 7 + ly, 12, 5, W2('#4a3a2a')); R(null, x + d * 5 - (d < 0 ? 5 : 0), y - 9 + ly, 5, 5, W2('#5a4a38')); R(null, x + d * 8 - (d < 0 ? 3 : 0), y - 7 + ly, 3, 2, '#8a9aa0');
+    R(null, x + d * 6, y - 8 + ly, 1, 1, '#ff3a3a'); R(null, x - d * 7 - (d > 0 ? 3 : 0), y - 8 + ly, 3, 1, W2('#4a3a2a'));
+    R(null, x - 6, y - 2 + ly, 2, 2 + run, '#2a2018'); R(null, x + 3, y - 2 + ly, 2, 3 - run, '#2a2018');
+  } else if (e.tp === 'zg') {                                            // 毒氣兵：防毒面具、背著毒氣罐
+    R(null, x - 4, y - 13, 8, 11, W2('#4a4a3a')); R(null, x - 3, y - 18, 7, 6, W2('#3a3a30')); R(null, x - 1 + d, y - 16, 2, 2, '#9fff6a'); R(null, x + d * 2, y - 13, 2, 3, '#2a2a20');
+    R(null, x - d * 5 - (d > 0 ? 3 : 0), y - 15, 3, 9, W2('#6a8a3a')); R(null, x - d * 5 - (d > 0 ? 3 : 0), y - 15, 3, 1, '#9fff6a');
+    R(null, x - 3, y - 2, 2, 2, '#1a1a14'); R(null, x + 1, y - 2, 2, 2, '#1a1a14');
+  } else if (e.tp === 'zm') {                                            // 自走地雷：離得遠時半隱形
+    const vis = Math.abs(P.x - e.x) < 60 ? 1 : .3; a.globalAlpha = vis;
+    R(null, x - 4, y - 3, 8, 3, W2('#3a3a2a')); R(null, x - 2, y - 4, 4, 1, '#5a5a48'); R(null, x - 1, y - 5, 2, 1, (e.fuse > 0 || Math.sin(e.ph * 2) > .3) ? '#ff3a3a' : '#5a2020');
+    R(null, x - 5, y - 1, 1, 1, '#1a1a14'); R(null, x + 4, y - 1, 1, 1, '#1a1a14'); a.globalAlpha = 1;
+  } else {                                                               // 鐵棺：穿著鐵板的巨型實驗體
+    const wind = e.ai && e.ai.endsWith('W'), sx = wind ? Math.sin(e.ph * 6) : 0;
+    R(null, x - 12 + sx, y - 30, 24, 28, W2('#4a3a3a')); R(null, x - 9 + sx, y - 38, 18, 9, W2('#5a4848')); R(null, x - 4 + d * 3 + sx, y - 35, 3, 2, '#ff3a3a'); R(null, x + 1 + d * 3 + sx, y - 35, 3, 2, '#ff3a3a');
+    R(null, x - 16 + sx, y - 28, 5, 20, W2('#5a4848')); R(null, x + 11 + sx, y - 28, 5, 20, W2('#5a4848'));
+    if (e.ai === 'slamW') { R(null, x - 16, y - 46, 5, 16, W2('#5a4848')); R(null, x + 11, y - 46, 5, 16, W2('#5a4848')); }
+    if (e.arm > 0) { const k = e.arm / e.armMax; R(null, x - 13 + sx, y - 29, 26, 10, W2(k > .5 ? '#8a949e' : '#6a7078')); R(null, x - 13 + sx, y - 29, 26, 1, '#cfd8e0'); R(null, x - 10 + sx, y - 38, 20, 3, W2('#8a949e'));
+      for (let i = 0; i < 4; i++) R(null, x - 11 + i * 7 + sx, y - 26, 1, 1, '#3a3a40'); if (k < .5) { R(null, x - 4 + sx, y - 28, 1, 8, '#2a2028'); R(null, x + 5 + sx, y - 27, 1, 6, '#2a2028'); } }
+    R(null, x - 10, y - 2, 7, 2, '#2a2020'); R(null, x + 3, y - 2, 7, 2, '#2a2020');
+    if (wind) { a.globalAlpha = .3 + .3 * Math.sin(e.ph * 10); noFill(); stroke('#ff3a3a'); strokeWeight(1); ellipse(x, y - 18, 50, 50); noStroke(); a.globalAlpha = 1; }
+  }
+};
+const _drawEnemiesIF = drawEnemies;
+drawEnemies = function () {
+  if (IFW.on) {                                                          // 毒霧、震波、落石、劍氣（畫在敵人底下）
+    const a = drawingContext;
+    for (const g of IFW.gas) { const k = Math.min(1, g.t / .8); for (let i = 0; i < 5; i++) { a.globalAlpha = .18 * k; fill(i % 2 ? '#7aaa3a' : '#9fcf5a'); ellipse(g.x + Math.sin(t * 2 + i) * 6 + (i - 2) * 6, GY - 6 - (i % 2) * 4, 22, 12); } }
+    a.globalAlpha = 1;
+    for (const r of IFW.rocks) {
+      if (r.k === 'wave') { R(null, r.x - 4, GY - 6, 8, 6, '#8a7060'); R(null, r.x - 2, GY - 9, 4, 3, '#a89080'); a.globalAlpha = .4; R(null, r.x - r.d * 10, GY - 3, 10, 3, '#5a4a40'); a.globalAlpha = 1; }
+      else { const u = r.t / r.T, x = r.x0 + (r.tx - r.x0) * u, y = r.y0 + (GY - 3 - r.y0) * u - Math.sin(u * Math.PI) * 50; R(null, x - 3, y - 3, 6, 6, '#6a5a50'); R(null, x - 2, y - 3, 3, 1, '#9a8a80');
+        a.globalAlpha = .35 + .3 * u; noFill(); stroke('#ff3a3a'); strokeWeight(1); ellipse(r.tx, GY, 22, 5); noStroke(); a.globalAlpha = 1; } }
+    for (const w of IFW.waves) { a.globalAlpha = Math.min(1, w.t / .3) * .8; fill('#9fe8ff'); triangle(w.x, GY - 22, w.x, GY - 2, w.x + w.d * 10, GY - 12); R(null, w.x - w.d * 12, GY - 12, 12, 1, '#ffffff'); a.globalAlpha = 1; }
+    for (const e of En) if (e.tp === 'zb' && e.st <= 0) { const k = e.hp / e.mhp, ka = e.arm > 0 ? e.arm / e.armMax : 0; R(null, e.x - 18, e.y - 50, 36, 3, '#2a1018'); R(null, e.x - 18, e.y - 50, 36 * k, 3, '#ff3a4a'); if (ka > 0) { R(null, e.x - 18, e.y - 46, 36 * ka, 2, '#9aa4b0'); } }
+  }
+  return _drawEnemiesIF();
+};
+
+// ---------- 戰壕場景 ----------
+let IFBG = null;
+function ifBgStatic() {
+  if (IFBG) return IFBG;
+  IFBG = mkG(W, H, g => {
+    for (let y = 0; y < H; y++) { const m = y / H; R(g, 0, y, W, 1, `rgb(${40 + m * 80 | 0},${22 + m * 30 | 0},${24 + m * 14 | 0})`); }
+    for (let x = 0; x < W; x++) { const h = pk(x + 40, 70) * .6 + pk(x + 9, 23) * .4, tp = Math.floor(70 - h * 26); R(g, x, tp, 1, 90 - tp, '#2a1c20'); }   // 遠方山稜
+    for (const [x, w, h, br] of [[14, 22, 34, 1], [44, 16, 22, 0], [70, 26, 44, 1], [104, 14, 18, 0], [176, 30, 38, 1], [214, 18, 26, 1], [244, 26, 48, 0], [272, 18, 20, 1]]) {   // 廢墟城市剪影
+      R(g, x, 80 - h, w, h, '#1c1216'); for (let k = 0; k < 4; k++) R(g, x + 3 + (k % 2) * (w - 8), 84 - h + Math.floor(k / 2) * 9, 3, 3, '#2a1c20');
+      if (br) { R(g, x + w - 6, 80 - h - 4, 6, 4, '#1c1216'); R(g, x + w - 3, 80 - h - 7, 2, 3, '#1c1216'); } }
+    R(g, 0, 80, W, 16, '#33241e'); for (let x = 0; x < W; x += 3) R(g, x, 80 + (hs(x) * 3 | 0), 3, 1, '#4a3628');               // 無人區
+    for (const [cx, rw] of [[40, 18], [150, 24], [236, 16]]) { fill('#22160f'); g.fill('#22160f'); g.ellipse(cx, 88, rw * 2, 6); g.fill('#3a2a1e'); g.ellipse(cx, 87, rw * 2 - 4, 3); }   // 彈坑
+    g.fill('#160e0c'); g.rect(186, 76, 30, 8); g.rect(192, 70, 16, 6); g.rect(206, 72, 18, 2);                                       // 擊毀的戰車
+    for (let x = 0; x < W; x += 16) { R(g, x, 84, 1, 8, '#3a2a20'); for (let k = 0; k < 16; k += 2) R(g, x + k, 86 + ((k / 2) % 2), 1, 1, '#6a5a50'); }   // 鐵絲網
+    R(g, 0, 89, W, 19, '#241a12');                                                                                                  // 戰壕後壁
+    for (let row = 0; row < 3; row++) for (let x = -(row % 2) * 7; x < W; x += 14) { const c0 = ['#4e4330', '#574a34', '#463c2a'][(x / 14 + row) & 1 ? 1 : (row === 1 ? 2 : 0)];
+      R(g, x + 1, 90 + row * 5, 12, 5, c0); R(g, x + 1, 90 + row * 5, 12, 1, '#6e6248'); R(g, x + 1, 94 + row * 5, 12, 1, '#2a2218'); R(g, x + 6, 91 + row * 5, 1, 3, '#3a3224'); }   // 沙包牆（帶陰影與縫線）
+    for (let x = 6; x < W; x += 46) { R(g, x, 86, 3, 20, '#3a2a1a'); R(g, x, 86, 3, 1, '#5a4228'); }                                 // 木樁
+    R(g, 0, 105, W, 3, '#1a120c');
+    R(g, 0, GY, W, H - GY, '#22180f');
+    for (let x = 0; x < W; x += 10) { R(g, x, GY, 9, 4, '#4a3824'); R(g, x, GY, 9, 1, '#6a5232'); R(g, x + 9, GY, 1, 4, '#1a120c'); }   // 木棧道
+    for (let y = GY + 6; y < H; y += 7) for (let x = ((y / 7) & 1) * 9; x < W; x += 18) R(g, x + hs(x + y) * 4, y, 8 + hs(y + x * 2) * 6, 1, '#2e2216');   // 泥地紋理
+    for (const [x, y, w] of [[50, 132, 22], [176, 146, 30], [250, 124, 16]]) { g.fill('#1a1820'); g.ellipse(x, y, w, 4); g.fill('#3a3a4a'); g.ellipse(x - 2, y - .5, w * .6, 1.5); }   // 泥水坑
+    for (let i = 0; i < 14; i++) { const x = hs(i * 5.3) * W, y = GY + 8 + hs(i * 2.9) * 40; R(g, x, y, 3, 1, '#b8903a'); R(g, x, y, 1, 1, '#e0c070'); }   // 彈殼
+    g.fill('#3a4030'); g.ellipse(120, 140, 12, 6); R(g, 114, 140, 12, 1, '#2a3022');                                               // 掉落的頭盔
+  });
+  return IFBG;
+}
+function ifBgDraw(rdt) {
+  image(ifBgStatic(), 0, 0, W, H);
+  const a = drawingContext;
+  for (const [x, w] of [[30, 30], [120, 24], [210, 36]]) { const fl = .5 + .3 * Math.sin(t * 7 + x) + .2 * Math.sin(t * 13 + x); lightBloom(x, 74, w, .35 * fl, '255,140,60', '255,60,20'); }   // 遠方火光
+  a.save(); a.globalCompositeOperation = 'lighter';
+  for (const [x0, sp, ph] of [[50, .5, 0], [230, .4, 2]]) { const an = -Math.PI / 2 + Math.sin(t * sp + ph) * .6; a.globalAlpha = .08; fill('#fff2c8'); triangle(x0, 80, x0 + Math.cos(an - .06) * 160, 80 + Math.sin(an - .06) * 160, x0 + Math.cos(an + .06) * 160, 80 + Math.sin(an + .06) * 160); }   // 探照燈
+  a.restore(); a.globalAlpha = 1;
+  for (let i = 0; i < 6; i++) { const u = (t * .05 + i / 6) % 1, x = 30 + i * 46 + Math.sin(t * .3 + i) * 8; a.globalAlpha = (1 - u) * .25; fill('#1a1214'); ellipse(x, 78 - u * 70, 16 + u * 40, 12 + u * 26); }   // 煙柱
+  a.globalAlpha = 1;
+  if (Math.sin(t * 1.3) > .985 || Math.sin(t * .7 + 2) > .99) { const fx = 40 + (Math.floor(t) * 97) % 210, fy = 14 + (Math.floor(t) * 31) % 30; burst(fx, fy, 10, ['#ffd24a', '#ff9a1f', '#ffffff'], 30); }   // 高空炸開的防空砲火
+  for (let i = 0; i < 20; i++) { const x = (hs(i) * W + t * 6) % W, y = (hs(i * 2) * H + t * (10 + hs(i * 3) * 10)) % H; a.globalAlpha = .45; R(null, x, y, 1, 1, i % 3 ? '#8a7a70' : '#ff9a5a'); }   // 灰燼
+  a.globalAlpha = 1;
+}
+function ifFgDraw() {
+  const a = drawingContext;
+  for (const x of [-10, 250]) { for (let row = 0; row < 2; row++) for (let k = 0; k < 3; k++) { R(null, x + k * 14 + row * 7, 148 + row * 7, 14, 7, '#2a2216'); R(null, x + k * 14 + row * 7, 148 + row * 7, 14, 1, '#4a3a26'); } }
+  stroke('#1a1410'); strokeWeight(1); for (let x = 60; x < 230; x += 18) { line(x, 158, x + 9, 154); line(x + 9, 154, x + 18, 158); } noStroke();
+  lightVignette(.45);
+}
+const _drawMysticIF = drawMystic;
+drawMystic = function (rdt) { if (IFW.on) return ifBgDraw(rdt); return _drawMysticIF(rdt); };
+const _arenaFGIF = arenaFG;
+arenaFG = function () { if (IFW.on) return ifFgDraw(); return _arenaFGIF(); };
+const _cutBGIF = cutBG;
+cutBG = function (bg, L, T, rdt) { if (bg === 'trench') { ifBgDraw(rdt); return; } return _cutBGIF(bg, L, T, rdt); };
+
+// ---------- 介面：補給答題、強化卡、無線電、結算 ----------
+function ifOptRects(n, x0, y0, w, h, cols, gap) { const r = []; for (let i = 0; i < n; i++) r.push([x0 + (i % cols) * (w + gap), y0 + Math.floor(i / cols) * (h + gap), w, h]); return r; }
+function ifUI(dt) {
+  const c = drawingContext;
+  if (IFW.ph !== 'off' && IFW.ph !== 'intro' && st !== 'cut') {         // 左上：波數、連對、強化數
+    fill(20, 16, 12, 200); rect(560, 52, 196, 44, 6); tx('IF・實驗體戰爭', 572, 64, 12, '#c8b890', LEFT);
+    tx('第 ' + Math.max(1, IFW.wave) + ' 波　答對 ' + IFW.qok + '/' + IFW.qn + (IFW.streak >= 2 ? '　連對 ' + IFW.streak : ''), 572, 84, 13, '#ffffff', LEFT);
+  }
+  if (IFW.ph === 'supply' && st === 'nb' && IFW.q && !IFW.cards) {
+    const Q = IFW.q; Q.t += dt; const k = Math.min(1, Q.t / .3);
+    c.globalAlpha = .55 * k; fill(0); rect(0, 0, 768, 432); c.globalAlpha = k;
+    fill(28, 24, 16, 240); rect(114, 62, 540, 300, 10); fill('#c9a030'); rect(114, 62, 540, 4, 10);
+    tx('補給站・第 ' + IFW.wave + ' 波守住了', 384, 86, 15, '#e8d8a0'); tx((SUBJ[Q.s] || '') + '　答對可以自選強化' + (IFW.streak >= 2 ? '（連對中：稀有強化機率提升）' : ''), 384, 106, 11, '#b8a878');
+    txw(Q.q, 384, 166, 488, 18, '#ffffff', 3, 70);
+    ifOptRects(4, 140, 214, 238, 50, 2, 12).forEach(([x, y, w, h], i) => {
+      const chosen = Q.sel === i, right = Q.sel >= 0 && Q.o[i] === Q.ans;
+      fill(chosen ? (right ? '#2a6a3a' : '#7a2a2a') : right && Q.sel >= 0 ? '#2a5a3a' : '#3a3424'); rect(x, y, w, h, 6);
+      tx((i + 1) + '', x + 18, y + h / 2, 16, '#c9a030'); txw(Q.o[i], x + 36 + (w - 46) / 2, y + h / 2, w - 46, 14, '#ffffff', 2, 40); });
+    if (Q.sel >= 0) { tx(Q.o[Q.sel] === Q.ans ? '答對了！' : '答錯了——正解：' + Q.ans, 384, 342, 14, Q.o[Q.sel] === Q.ans ? '#7affb0' : '#ff9a9a'); Q.after = (Q.after || 0) + dt;
+      if (Q.after > (Q.o[Q.sel] === Q.ans ? .7 : 1.8)) { const ok = Q.o[Q.sel] === Q.ans; if (ok) IFW.cards = ifCards(Math.min(.7, .1 + IFW.streak * .12)); else { const cd = ifCards(0)[0]; ifApply(cd); IFW.q = null; IFW.after = 0; } } }
+    else tx('按 1～4 或用滑鼠點選答案', 384, 342, 12, '#a89868');
+    c.globalAlpha = 1;
+  }
+  if (IFW.ph === 'supply' && IFW.cards) {
+    c.globalAlpha = .55; fill(0); rect(0, 0, 768, 432); c.globalAlpha = 1;
+    tx('選擇一項強化', 384, 92, 20, '#ffd24a');
+    ifOptRects(3, 99, 130, 180, 190, 3, 15).forEach(([x, y, w, h], i) => { const cd = IFW.cards[i];
+      fill(cd.r ? '#3a2c10' : '#22281c'); rect(x, y, w, h, 8); fill(cd.r ? '#ffd24a' : '#7aaa5a'); rect(x, y, w, 4, 8);
+      tx((i + 1) + '', x + 18, y + 24, 16, cd.r ? '#ffd24a' : '#9fcf7a'); tx((cd.r ? '★ 稀有　' : '') + cd.u.n, x + w / 2, y + 56, 17, '#ffffff');
+      txw(cd.u.d(cd.r), x + w / 2, y + 120, w - 28, 13, '#d8d0b8', 4, 80); });
+    tx('按 1～3 或用滑鼠點選', 384, 346, 12, '#a89868');
+  }
+  if (IFW.ph === 'supply' && !IFW.q && !IFW.cards) { IFW.after = (IFW.after || 0) + dt; if (IFW.after > 1.2) { IFW.after = 0; ifWave(); } }
+  if (IFW.radio) {                                                         // 戰地無線電
+    const R0 = IFW.radio, k = Math.min(1, R0.t / .25); c.globalAlpha = k * (R0.done ? Math.max(0, 1 - R0.dt / 1.1) : 1);
+    fill(12, 26, 18, 230); rect(134, 118, 500, 104, 8); stroke('#5aff9a'); noFill(); rect(134, 118, 500, 104, 8); noStroke();
+    fill(90, 255, 154, 30); for (let yy = 120; yy < 220; yy += 3) rect(136, yy, 496, 1);
+    tx('📻 戰地無線電：「確認座標——答對就砲擊支援！」', 148, 132, 12, '#7affb0', LEFT);
+    fill('#2a4a32'); rect(148, 142, 472, 3); fill(R0.done ? '#5a6a5a' : '#ffd24a'); rect(148, 142, 472 * Math.max(0, 1 - R0.t / R0.T), 3);
+    txw(R0.q, 384, 166, 472, 13, '#ffffff', 2, 32);
+    ifOptRects(4, 148, 188, 112, 26, 4, 8).forEach(([x, y, w, h], i) => { const right = R0.done && R0.o[i] === R0.ans, chosen = R0.sel === i;
+      fill(right ? '#2a6a3a' : chosen ? '#7a2a2a' : '#203a28'); rect(x, y, w, h, 4); tx((i + 1) + ' ', x + 10, y + 13, 11, '#ffd24a'); txw(R0.o[i], x + 20 + (w - 24) / 2, y + h / 2, w - 24, 11, '#ffffff', 2, 24); });
+    c.globalAlpha = 1;
+  }
+  if (IFW.on && st === 'lose' && IFW.ph !== 'result') ifEnd();
+  if (IFW.ph === 'result' && IFW.res) {
+    IFW.endT += dt; const T = IFW.endT, D = IFW.res, k = Math.min(1, T / .5);
+    c.globalAlpha = .85 * k; fill(4, 2, 6); rect(0, 0, 768, 432); c.globalAlpha = k;
+    tx('戰線失守', 384, 96, 30, '#ff8a7a'); tx('你在第 ' + D.wave + ' 波倒下了。', 384, 132, 15, '#e8d8c8');
+    const rows = [['守住的波數', (D.wave - 1) + ' 波' + (D.best ? '（新紀錄）' : '')], ['擊殺', D.kills + ' 隻'], ['答題', D.qok + ' / ' + D.qn + (D.qn ? '（' + Math.round(D.qok / D.qn * 100) + '%）' : '')], ['獲得軍功', '+' + D.merit + '（累計 ' + META.ifw.merit + '）'], ['歷史最佳', META.ifw.best + ' 波']];
+    rows.forEach(([a0, b0], i) => { if (T > .5 + i * .15) { tx(a0, 250, 176 + i * 30, 15, '#c8b8a8', LEFT); tx(b0, 520, 176 + i * 30, 15, '#ffffff', RIGHT); } });
+    if (T > 1.4) { c.globalAlpha = .6 + .4 * Math.sin(T * 4); tx('按任意鍵回到臥室' + (WRONG.length ? '（答錯的題目已記入錯題筆記）' : ''), 384, 352, 12, '#cfc8b8'); }
+    c.globalAlpha = 1;
+  }
+}
+function ifKey(code) {
+  const n = code >= 49 && code <= 52 ? code - 49 : code >= 97 && code <= 100 ? code - 97 : -1;
+  if (IFW.ph === 'result') { if (IFW.endT > 1.4) ifReturn(); return true; }
+  if (IFW.ph === 'supply' && IFW.cards) { if (n >= 0 && n < 3) { ifApply(IFW.cards[n]); IFW.cards = null; IFW.q = null; IFW.after = 0; } return true; }
+  if (IFW.ph === 'supply' && IFW.q) { if (n >= 0 && IFW.q.sel < 0) { IFW.q.sel = n; ifAnswer(IFW.q, n); } return true; }
+  if (IFW.radio && !IFW.radio.done && n >= 0) { ifRadioAns(n); return true; }
+  return false;
+}
+function ifClick(mx, my) {
+  const hit = (rs) => rs.findIndex(([x, y, w, h]) => mx >= x && mx <= x + w && my >= y && my <= y + h);
+  if (IFW.ph === 'result') return ifKey(0);
+  if (IFW.ph === 'supply' && IFW.cards) { const i = hit(ifOptRects(3, 99, 130, 180, 190, 3, 15)); if (i >= 0) ifKey(49 + i); return true; }
+  if (IFW.ph === 'supply' && IFW.q) { const i = hit(ifOptRects(4, 140, 214, 238, 50, 2, 12)); if (i >= 0) ifKey(49 + i); return true; }
+  if (IFW.radio && !IFW.radio.done) { const i = hit(ifOptRects(4, 148, 188, 112, 26, 4, 8)); if (i >= 0) { ifKey(49 + i); return true; } }
+  return false;
+}
+const _keyPressedIF = keyPressed;
+keyPressed = function () { if (IFW.on && !SET.open && st !== 'cut' && ifKey(keyCode)) return false; return _keyPressedIF(); };
+const _mousePressedIF = mousePressed;
+mousePressed = function () { if (IFW.on && !SET.open && st !== 'cut' && ifClick(mouseX * 768 / width, mouseY * 432 / height)) return false; return _mousePressedIF(); };
+const _hubFinishIF = hubFinish;
+hubFinish = function (won) { if (IFW.on) { if (IFW.ph !== 'result') ifEnd(); return true; } return _hubFinishIF(won); };
+const _drawIF = draw;
+draw = function () {
+  const nw = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(), dt = Math.min(.1, Math.max(0, (nw - (IFW.last || nw)) / 1000)); IFW.last = nw;
+  if (IFW.on && IFW.ph === 'supply' && st === 'nb') En.length = 0;
+  _drawIF();
+  if (!IFW.on || SET.open) return;
+  try { if (st === 'nb') ifRadioTick(dt); push(); if (typeof resetMatrix === 'function') resetMatrix(); scale(width / 768, height / 432); ifUI(dt); pop(); } catch (e) { if (!IFW.err) { IFW.err = 1; console.warn(e); } }
+};
+
+
+// =====================================================================
+//  IF 線（第二期）：分數系統＋結局「燃燒的教堂」加分戰＋本機排行榜
+//  第一次倒下 → 回互助團療傷 → 撞見前輩被博士帶走 → 教堂最終戰
+//  博士殺不死：打他、格擋、答對無線電都會加分；在教堂倒下，這一場才徹底結束
+//  分數：守住波數＋擊殺＋答題（連對加成）＋教堂戰（傷害、存活時間、格擋、無線電）
+//  → 會答題的人和會操作的人，都有機會衝高分
+// =====================================================================
+META.ifw.board = META.ifw.board || [];
+META.ifw.name = META.ifw.name || '玩家';
+{ const o = saveRead(); if (o && o.ifw) { if (o.ifw.board) META.ifw.board = o.ifw.board; if (o.ifw.name) META.ifw.name = o.ifw.name; } }
+const IFS = { wave: 0, kill: 0, quiz: 0, church: 0, ct: 0, cdmg: 0, parry: 0, total: () => Math.round(IFS.wave + IFS.kill + IFS.quiz + IFS.church) };
+function ifScoreReset() { Object.assign(IFS, { wave: 0, kill: 0, quiz: 0, church: 0, ct: 0, cdmg: 0, parry: 0 }); }
+function ifScorePop(v, c) { pops.push({ x: P.x, y: P.y - 40, t: 0, s: '+' + Math.round(v), c: c || '#ffd24a' }); }
+
+const _ifStartC = ifStart;
+ifStart = function () { ifScoreReset(); IFW.church = false; _ifStartC(); };
+const _ifSupplyC = ifSupply;
+ifSupply = function () { IFS.wave += 100 * IFW.wave; _ifSupplyC(); };
+const _ifAnswerC = ifAnswer;
+ifAnswer = function (Q, i) {
+  const ok = _ifAnswerC(Q, i);
+  if (ok) { const v = 150 + 30 * Math.min(10, IFW.streak - 1) + (Q === IFW.radio ? (IFW.ph === 'church' ? 300 : 200) : 0); IFS.quiz += v; ifScorePop(v, '#9fe8ff'); }
+  return ok;
+};
+const _parrySuccessC = parrySuccess;
+parrySuccess = function (src) { _parrySuccessC(src); if (IFW.on && IFW.ph === 'church') { IFS.church += 50; IFS.parry++; } };
+
+// ---------- 博士（殺不死） ----------
+const _mkEnC = mkEn;
+mkEn = function (tp, d) { const e = _mkEnC(tp, d); if (tp === 'zdoc') Object.assign(e, { hp: 99999, mhp: 99999, w: 14, h: 30, v: 0, ai: 'idle', aT: 1.5, vis: 1, face: -1, pose: 0, y: GY }); return e; };
+function docIfAI(e, dt) {
+  const k = 1 + IFS.ct / 45, dx = P.x - e.x; e.dt = 9; e.v = 0; e.d = 0; e.face = Math.sign(dx) || 1; e.aT -= dt * k;
+  if (e.ai === 'idle') { e.pose = 0; e.vis = Math.min(1, e.vis + dt * 3); e.x += (Math.abs(dx) < 60 ? -Math.sign(dx) : Math.abs(dx) > 120 ? Math.sign(dx) : 0) * 30 * dt; e.x = constrain(e.x, 20, 268);
+    if (e.aT <= 0) { const r = Math.random(), sum = En.filter(m => m.tp !== 'zdoc').length; e.ai = r < .28 ? 'spread' : r < .5 ? 'rain' : r < .72 ? 'vanish' : r < .86 && sum < 4 ? 'summon' : 'wave'; e.aT = .55; e.n = 0;
+      const L = { spread: '注射開始。', rain: '跪下吧。', vanish: '你看不見我。', summon: '出來吧，我的作品們。', wave: '一個也別想逃。' }; pops.push({ x: e.x, y: e.y - 44, t: 0, s: L[e.ai], c: '#ff8a9a' }); } }
+  else if (e.ai === 'spread') { e.pose = 1; if (e.aT <= 0) { if (e.n < 3) { const n = 5 + Math.floor(k), aim = Math.atan2(P.y - 14 - (e.y - 18), dx);
+        for (let i = 0; i < n; i++) { const a = aim + (i - (n - 1) / 2) * .17; IFW.db.push({ x: e.x, y: e.y - 18, vx: Math.cos(a) * 95, vy: Math.sin(a) * 95 }); } sfx('swing'); e.n++; e.aT = .32; } else { e.ai = 'idle'; e.aT = 1.6; } } }
+  else if (e.ai === 'rain') { e.pose = 2; if (e.aT <= 0) { for (let i = 0; i < 4 + Math.floor(k); i++) IFW.rn.push({ x: constrain(P.x + (Math.random() - .5) * 120, 12, 276), t: .95 }); sfx('tele'); e.ai = 'idle'; e.aT = 1.8; } }
+  else if (e.ai === 'vanish') { if (e.n === 0) { e.vis -= dt * 4; if (e.vis <= 0) { e.vis = 0; e.x = constrain(P.x - (P.face || 1) * 30, 16, 272); e.n = 1; e.aT = .5; } }
+    else if (e.n === 1) { e.vis = Math.min(1, e.vis + dt * 6); e.pose = 2; if (e.aT <= 0) { e.n = 2; e.aT = .25; sfx('swing3'); if (Math.abs(P.x - e.x) < 36 && P.y > GY - 24 && P.inv <= 0) hitPlayer(24); burst(e.x + e.face * 16, e.y - 14, 26, ['#ff3a4a', '#ffffff'], 80); } }
+    else if (e.aT <= 0) { e.ai = 'idle'; e.aT = 1.4; } }
+  else if (e.ai === 'summon') { e.pose = 4; if (e.aT <= 0) { for (let i = 0; i < 2; i++) { const m = mkEn(Math.random() < .5 ? 'zs' : 'zd', .5 + i * .3); m.x = i ? 272 : 16; m.hp = m.mhp = Math.round(m.mhp * (1 + IFS.ct / 60)); En.push(m); } sfx('tele'); e.ai = 'idle'; e.aT = 2; } }
+  else if (e.ai === 'wave') { e.pose = 2; if (e.aT <= 0) { for (const s of [-1, 1]) IFW.rocks.push({ k: 'wave', x: e.x + s * 10, d: s, t: 1.8 }); sh = 6; sfx('boom'); e.ai = 'idle'; e.aT = 1.7; } }
+}
+const _ifEnemyAIC = ifEnemyAI;
+ifEnemyAI = function (e, dt) { if (e.tp === 'zdoc') return docIfAI(e, dt); return _ifEnemyAIC(e, dt); };
+const _updEnemiesC = updEnemies;
+updEnemies = function (dt) {
+  if (!IFW.on) return _updEnemiesC(dt);
+  for (const e of En) if (e.st <= 0 && e.hp <= 0) IFS.kill += e.tp === 'zb' ? 500 : e.tp === 'b' ? 60 : e.tp === 'zdoc' ? 0 : 10;
+  for (const e of En) if (e.tp === 'zdoc') {                             // 打博士：傷害直接換成分數
+    let d = e.mhp - e.hp; if (d > 0) { if (IFW.ups.crit && Math.random() < IFW.ups.crit) { d *= 2; pops.push({ x: e.x, y: e.y - 40, t: 0, s: '爆擊', c: '#ff5a5a' }); } IFS.cdmg += d; IFS.church += d; e.f = .1; }
+    e.hp = e.mhp; e._ih = e.mhp;
+  }
+  _updEnemiesC(dt);
+  if (IFW.ph === 'church') {
+    IFS.ct += dt; IFS.church += 20 * dt;
+    for (let i = IFW.db.length - 1; i >= 0; i--) { const b = IFW.db[i]; b.x += b.vx * dt; b.y += b.vy * dt;
+      if (!b.ref && (P.pr || 0) > 0 && Math.abs(b.x - P.x) < 16 && Math.abs(b.y - (P.y - 14)) < 18) { const D = En.find(m => m.tp === 'zdoc'); const a = D ? Math.atan2(D.y - 18 - b.y, D.x - b.x) : Math.PI; b.ref = true; b.vx = Math.cos(a) * 160; b.vy = Math.sin(a) * 160; parrySuccess('bullet'); }
+      if (b.ref) { const D = En.find(m => m.tp === 'zdoc'); if (D && Math.abs(D.x - b.x) < 10 && Math.abs(D.y - 16 - b.y) < 18) { IFW.db.splice(i, 1); IFS.church += 100; D.hp -= Math.round(P.atk * 2); pops.push({ x: D.x, y: D.y - 36, t: 0, s: '反彈 +100', c: '#9fe8ff' }); continue; } }
+      else if (P.inv <= 0 && Math.abs(b.x - P.x) < 4 && Math.abs(b.y - (P.y - 14)) < 13) { IFW.db.splice(i, 1); hitPlayer(14); continue; }
+      if (b.x < -10 || b.x > W + 10 || b.y < -10 || b.y > GY + 4) IFW.db.splice(i, 1); }
+    for (let i = IFW.rn.length - 1; i >= 0; i--) { const r = IFW.rn[i]; r.t -= dt; if (r.t <= 0) { IFW.rn.splice(i, 1); burst(r.x, GY - 4, 16, ['#46ff9a', '#b8ffd8'], 60); if (Math.abs(P.x - r.x) < 10 && P.inv <= 0) hitPlayer(16); } }
+  }
+};
+
+// ---------- 第一次倒下 → 尾聲 → 教堂 ----------
+const _ifEndC = ifEnd;
+ifEnd = function () {
+  if (!IFW.church) { IFW.church = true; IFW.ph = 'epi'; IFW.fallWave = IFW.wave; En = []; Bl = []; IFW.radio = null; IFW.gas = []; IFW.rocks = []; cutStart('ifFall'); return; }
+  const merit = IFW.kills + IFW.wave * 10 + IFW.qok * 5;
+  META.ifw.merit += merit; META.ifw.best = Math.max(META.ifw.best, IFW.fallWave - 1);
+  const score = IFS.total(), entry = { name: META.ifw.name, score, wave: IFW.fallWave - 1, acc: IFW.qn ? Math.round(IFW.qok / IFW.qn * 100) : 0, ct: Math.round(IFS.ct), date: new Date().toLocaleDateString() };
+  META.ifw.board.push(entry); META.ifw.board.sort((a, b) => b.score - a.score); META.ifw.board = META.ifw.board.slice(0, 10);
+  const rank = META.ifw.board.indexOf(entry) + 1;
+  IFW.res = { final: true, wave: IFW.fallWave, kills: IFW.kills, qn: IFW.qn, qok: IFW.qok, merit, score, rank, parts: { wave: IFS.wave, kill: IFS.kill, quiz: IFS.quiz, church: IFS.church }, ct: IFS.ct, cdmg: IFS.cdmg };
+  IFW.endT = 0; IFW.ph = 'result'; saveGame();
+};
+function ifChurch() {
+  st = 'nb'; MYS = true; FD = 1; IFW.ph = 'church'; IFW.db = []; IFW.rn = []; IFW.rocks = []; IFW.gas = []; IFW.radio = null; IFW.radioT = 0;
+  P.hp = P.mhp; P.def = P.dmax; P.en = P.men; P.inv = 2; P.x = 50; P.y = GY; P.vy = 0; P.sw = -1; P.cast = -1;
+  const D = mkEn('zdoc', .8); D.x = 230; En = [D]; BN = '最終戰・燃燒的教堂'; bannerT = 2.2; sfx('boom');
+}
+IFW.db = []; IFW.rn = [];
+CUTS.ifFall = { bg: 'trench', L: [
+  { s: '……我倒在第 ' + 0 + ' 波。', fx: () => { CUTS.ifFall.L[0].s = '……我倒在第 ' + IFW.fallWave + ' 波。耳邊只剩下自己的心跳。'; } },
+  { s: '醒來的時候，人已經在互助團的病房裡。窗外下著灰。' },
+  { s: '走廊盡頭傳來爭執聲。我拖著傷，扶著牆走過去——' },
+  { s: '穿白袍的男人站在那裡。兩個士兵，把昏迷的前輩架上了擔架。' },
+  { w: '年輕的博士', s: '實驗體 F-01。很好的素材，可惜了，他剛當上父親。' },
+  { w: HERO, s: '放開他！！' },
+  { s: '我沒能追上。那天之後，互助團被燒成了灰。', fx: () => { sh = 6; sfx('boom'); } },
+  { bg: 'church', s: '最後剩下的人，退守城郊那座教堂。彩繪玻璃碎了一地，屋頂在燃燒。' },
+  { bg: 'church', w: '博士', s: '還站著啊……好吧。讓我看看，你能撐多久。' },
+  { bg: 'church', s: '——這一戰，沒有勝利。能做的，只有在倒下之前，留下最深的傷痕。', fx: () => { sh = 4; sfx('tele'); } }],
+  done: () => ifChurch() };
+const _fileWantC = fileWant;
+fileWant = function () { if (IFW.on && (IFW.ph === 'church' || (st === 'cut' && CUT && CUT.key === 'ifFall' && CUT.i >= 7))) return 'hyakki'; return _fileWantC(); };
+
+// ---------- 教堂場景 ----------
+let CHBG = null;
+function churchStatic() {
+  if (CHBG) return CHBG;
+  CHBG = mkG(W, H, g => {
+    for (let y = 0; y < H; y++) { const m = y / H; R(g, 0, y, W, 1, `rgb(${22 + m * 30 | 0},${14 + m * 10 | 0},${20 + m * 6 | 0})`); }
+    for (const x of [18, 82, 206, 270]) { R(g, x - 6, 10, 12, 98, '#2a2026'); R(g, x - 6, 10, 2, 98, '#3a2e34'); R(g, x - 8, 100, 16, 8, '#3a2e34'); }   // 石柱
+    for (const [x0, x1] of [[18, 82], [206, 270]]) for (let i = 0; i <= 20; i++) { const u = i / 20, x = x0 + (x1 - x0) * u, y = 30 - Math.sin(u * Math.PI) * 18; R(g, x, y, 2, 3, '#3a2e34'); }   // 哥德拱
+    const cx = 144, cy = 44;                                               // 碎裂的玫瑰窗
+    g.fill('#0c0810'); g.ellipse(cx, cy, 70, 70);
+    const cols = ['#c0303a', '#3a6ad0', '#e0b030', '#3aa060', '#8a3ac0'];
+    for (let i = 0; i < 16; i++) { if (i % 5 === 3 || i % 7 === 2) continue; const a0 = i / 16 * Math.PI * 2, a1 = (i + 1) / 16 * Math.PI * 2; g.fill(cols[i % 5]);
+      g.triangle(cx, cy, cx + Math.cos(a0) * 32, cy + Math.sin(a0) * 32, cx + Math.cos(a1) * 32, cy + Math.sin(a1) * 32); }
+    g.fill('#2a2026'); g.ellipse(cx, cy, 14, 14); g.noFill(); g.stroke('#2a2026'); g.strokeWeight(2); g.ellipse(cx, cy, 66, 66); for (let i = 0; i < 8; i++) { const a = i / 8 * Math.PI * 2; g.line(cx, cy, cx + Math.cos(a) * 33, cy + Math.sin(a) * 33); } g.noStroke();
+    for (let i = 0; i < 4; i++) { g.fill('#ff7a2a'); const a = 1 + i * 1.4; g.triangle(cx + Math.cos(a) * 20, cy + Math.sin(a) * 20, cx + Math.cos(a + .2) * 31, cy + Math.sin(a + .2) * 31, cx + Math.cos(a - .15) * 30, cy + Math.sin(a - .15) * 30); }   // 破洞透出的火光
+    R(g, 120, 84, 48, 18, '#3a2a24'); R(g, 120, 84, 48, 2, '#5a4434'); R(g, 136, 70, 3, 14, '#6a5a40'); R(g, 131, 74, 13, 3, '#6a5a40');       // 祭壇與歪斜的十字架
+    for (const [x, y, w] of [[30, 96, 40], [212, 98, 44], [96, 100, 26]]) { R(g, x, y, w, 4, '#3a2418'); R(g, x, y, w, 1, '#5a3a24'); R(g, x + 2, y + 4, 2, 6, '#2a1810'); R(g, x + w - 4, y + 4, 2, 6, '#2a1810'); }   // 破碎的長椅
+    g.fill('#2a1810'); g.quad(170, 60, 176, 58, 230, 104, 224, 106);                                                                       // 倒下的屋樑
+    R(g, 0, GY, W, H - GY, '#1e1418'); for (let x = 0; x < W; x += 12) for (let y = GY; y < H; y += 6) R(g, x + ((y / 6) & 1) * 6, y, 11, 5, (x + y) % 24 ? '#2a1e22' : '#261a1e');   // 石磚地
+    R(g, 0, GY, W, 1, '#4a3a3e');
+    for (let i = 0; i < 24; i++) { const x = hs(i * 4.1) * W, y = GY + 3 + hs(i * 2.3) * 48; R(g, x, y, 2, 1, cols[i % 5]); }                  // 地上的彩繪玻璃碎片
+  });
+  return CHBG;
+}
+function churchDraw() {
+  image(churchStatic(), 0, 0, W, H);
+  const a = drawingContext;
+  lightBloom(144, 44, 60, .25 + .08 * Math.sin(t * 5), '255,160,80', '255,60,20');
+  for (const [x, y, s] of [[60, GY, 1], [168, 104, 1.3], [250, GY, 1], [200, 62, .8], [110, GY, .9]]) { for (let i = 0; i < 4; i++) { const h = (10 + 6 * Math.sin(t * 11 + i * 2 + x)) * s; fill(i % 2 ? '#ff7a1a' : '#ffd24a'); triangle(x - 5 * s + i * 3 * s, y, x - 2 * s + i * 3 * s, y, x - 3.5 * s + i * 3 * s, y - h); }
+    lightBloom(x, y - 6, 22 * s, .35, '255,170,90', '255,70,20'); }
+  for (let i = 0; i < 26; i++) { const u = (t * (.15 + hs(i) * .2) + hs(i * 3)) % 1, x = hs(i * 7) * W + Math.sin(t + i) * 6; a.globalAlpha = 1 - u; R(null, x, GY - u * 110, 1, 1, i % 3 ? '#ffb02e' : '#ffffff'); }   // 往上飄的火星
+  a.globalAlpha = .18 + .06 * Math.sin(t * 2); fill('#1a1014'); for (let i = 0; i < 4; i++) ellipse((i * 90 + t * 8) % (W + 80) - 40, 14 + i * 6, 120, 26); a.globalAlpha = 1;   // 屋頂下的濃煙
+  if (Math.sin(t * .9) > .995) parts.push({ x: 40 + Math.random() * 200, y: 0, vx: 0, vy: 40, l: 1.4, m: 1.4, c: '#3a2a24', s: 3, g: 200 });   // 掉落的碎石
+}
+const _drawMysticC = drawMystic;
+drawMystic = function (rdt) { if (IFW.on && IFW.ph === 'church') return churchDraw(); return _drawMysticC(rdt); };
+const _cutBGC = cutBG;
+cutBG = function (bg, L, T, rdt) { if (bg === 'church') { churchDraw(); return; } return _cutBGC(bg, L, T, rdt); };
+const _enDraw1C = enDraw1;
+enDraw1 = function (e) {
+  if (e.tp !== 'zdoc') return _enDraw1C(e);
+  docSprite(Math.floor(e.x), GY + 1, e.face || -1, e.vis, e.pose || 0, t);
+  if (e.f > 0) { drawingContext.globalAlpha = .5; R(null, e.x - 7, e.y - 32, 14, 30, '#ffffff'); drawingContext.globalAlpha = 1; }
+  if (e.ai === 'vanish' && e.n === 1) { drawingContext.globalAlpha = .5 + .3 * Math.sin(t * 30); R(null, e.x + (e.face > 0 ? 4 : -38), GY - 2, 34, 2, '#ff3a4a'); drawingContext.globalAlpha = 1; }
+};
+const _drawEnemiesC = drawEnemies;
+drawEnemies = function () {
+  if (IFW.on && IFW.ph === 'church') {
+    const a = drawingContext;
+    for (const r of IFW.rn) { a.globalAlpha = .3 + .3 * Math.sin(t * 24); noFill(); stroke('#46ff9a'); strokeWeight(1); ellipse(r.x, GY, 18, 4); noStroke(); a.globalAlpha = 1; if (r.t < .3) R(null, r.x - .5, GY - 40 * (r.t / .3), 1, 10, '#b8ffd8'); }
+    for (const b of IFW.db) { a.globalAlpha = .45; R(null, b.x - 3, b.y - 3, 6, 6, b.ref ? '#9fe8ff' : '#46ff9a'); a.globalAlpha = 1; R(null, b.x - 1, b.y - 1, 3, 3, b.ref ? '#ffffff' : '#d5ffe8'); }
+    const D = En.find(m => m.tp === 'zdoc'); if (D) { tx2('博士（無法擊倒）', D.x, D.y - 46); }
+  }
+  return _drawEnemiesC();
+};
+function tx2(s, x, y) { drawingContext.globalAlpha = .8; fill(0, 0, 0, 160); rect(x - 26, y - 4, 52, 7); drawingContext.globalAlpha = 1; R(null, x - 24, y - 2, 48, 3, '#ff3a4a'); }   // 世界座標的小名牌（文字在介面層畫）
+
+// ---------- 介面：即時分數、教堂資訊、最終結算＋排行榜 ----------
+const _ifUIC = ifUI;
+ifUI = function (dt) {
+  if (IFW.ph === 'result' && IFW.res && IFW.res.final) { ifFinalDraw(dt); return; }
+  _ifUIC(dt);
+  if (!IFW.on || IFW.ph === 'intro' || IFW.ph === 'epi' || st === 'cut') return;
+  fill(20, 16, 12, 200); rect(560, 100, 196, 30, 6); tx('分數 ' + IFS.total().toLocaleString(), 744, 115, 16, '#ffd24a', RIGHT);
+  if (IFW.ph === 'church') {
+    const D = En.find(m => m.tp === 'zdoc');
+    if (D) { const ux = (D.x - camX) * 768 / W, uy = (D.y - 50) * 432 / H; tx('博士（無法擊倒）', ux, uy, 12, '#ffb0b8'); }
+    tx('燃燒的教堂・撐了 ' + Math.floor(IFS.ct) + ' 秒・對博士造成 ' + Math.round(IFS.cdmg).toLocaleString() + ' 傷害', 384, 400, 13, '#ffd0b0');
+  }
+};
+function ifFinalDraw(dt) {
+  IFW.endT += dt; const T = IFW.endT, D = IFW.res, k = Math.min(1, T / .5), c = drawingContext;
+  c.globalAlpha = .9 * k; fill(4, 2, 6); rect(0, 0, 768, 432); c.globalAlpha = k;
+  tx('教堂，化為灰燼。', 384, 54, 24, '#ff8a7a'); tx('你守到第 ' + (D.wave - 1) + ' 波，在燃燒的教堂裡撐了 ' + Math.floor(D.ct) + ' 秒。', 384, 84, 13, '#e8d8c8');
+  const rows = [['守住波數', D.parts.wave], ['擊殺', D.parts.kill], ['答題（' + D.qok + '/' + D.qn + '）', D.parts.quiz], ['教堂戰', D.parts.church]];
+  rows.forEach(([a0, b0], i) => { if (T > .4 + i * .15) { tx(a0, 120, 120 + i * 26, 14, '#c8b8a8', LEFT); tx('+' + Math.round(b0).toLocaleString(), 360, 120 + i * 26, 14, '#ffffff', RIGHT); } });
+  if (T > 1.1) { tx('總分', 120, 240, 16, '#ffd24a', LEFT); tx(D.score.toLocaleString(), 360, 240, 26, '#ffd24a', RIGHT); tx('本機第 ' + D.rank + ' 名', 360, 266, 13, D.rank === 1 ? '#ffd24a' : '#cfc8b8', RIGHT); }
+  fill(30, 22, 16, 230); rect(420, 108, 300, 240, 8); tx('本機排行榜', 570, 124, 14, '#ffd24a');
+  META.ifw.board.slice(0, 10).forEach((b, i) => { const me = i === D.rank - 1, y = 146 + i * 19; if (me) { fill(90, 70, 20, 200); rect(426, y - 9, 288, 18, 3); }
+    tx((i + 1) + '. ' + b.name, 436, y, 12, me ? '#ffd24a' : '#e8e0d0', LEFT); tx(b.score.toLocaleString() + '・' + b.wave + '波・' + b.acc + '%', 708, y, 11, me ? '#ffd24a' : '#b8b0a0', RIGHT); });
+  tx('軍功 +' + D.merit + '（累計 ' + META.ifw.merit + '）　玩家名稱可以在 設定 → 系統 修改', 384, 372, 11, '#a89888');
+  if (T > 1.6) { c.globalAlpha = .6 + .4 * Math.sin(T * 4); tx('按任意鍵回到臥室', 384, 400, 12, '#cfc8b8'); }
+  c.globalAlpha = 1;
+}
+// 設定 → 系統：玩家名稱（排行榜用）
+const _setRenderC = setRender;
+setRender = function () {
+  _setRenderC();
+  if (SET.tab !== 'sys' || !SET.el) return;
+  const body = SET.el.querySelector('.body'), div = document.createElement('div');
+  div.innerHTML = `<div class="row"><span>玩家名稱（IF 線排行榜）</span><input id="set-name" maxlength="10" value="${String(META.ifw.name).replace(/"/g, '')}" style="width:120px;background:#1a1426;color:#fff;border:1px solid #6a5a8a;border-radius:4px;padding:2px 6px"></div>`;
+  body.appendChild(div);
+  const inp = div.querySelector('#set-name'); inp.onkeydown = e => e.stopPropagation(); inp.onchange = () => { META.ifw.name = inp.value.trim() || '玩家'; saveGame(); };
+};
+
+
+// =====================================================================
+//  手機／平板觸控操作
+//  ・左下虛擬搖桿（移動；第三章可前後移動）、右側動作按鈕（普攻、跳躍、火鳳凰、閃避、格擋）
+//  ・臥室：搖桿走路、右半邊滑動轉視角、互動鍵、跳躍、切換視角
+//  ・點畫面＝滑鼠點擊：翻漫畫、跳過對話、答題、選卡都能直接點
+//  ・設定 → 觸控：自動／開／關、按鈕大小、透明度、拖曳調整每顆按鈕的位置（會存檔）
+// =====================================================================
+META.touch = META.touch || { mode: 'auto', size: 1, alpha: .55, pos: {} };
+{ const o = saveRead(); if (o && o.touch) META.touch = Object.assign(META.touch, o.touch); }
+const _saveGameT = saveGame;
+saveGame = function () { _saveGameT(); try { const o = saveRead() || {}; o.touch = META.touch; localStorage.setItem(SAVE_KEY, JSON.stringify(o)); } catch (e) {} };
+const TBTN = [                                                          // id、文字、對應動作、預設位置（畫面寬高的百分比）、大小
+  { id: 'atk', t: '斬', a: 'atk', x: 86, y: 74, s: 1.35, game: 1 },
+  { id: 'jump', t: '跳', a: 'jump', x: 74, y: 86, s: 1.05, game: 1, hub: 'Space' },
+  { id: 'skill', t: '鳳', a: 'skill', x: 73, y: 64, s: 1, game: 1 },
+  { id: 'dodge', t: '閃', a: 'dodge', x: 86, y: 54, s: 1, game: 1 },
+  { id: 'parry', t: '擋', a: 'parry', x: 96, y: 66, s: .95, game: 1 },
+  { id: 'use', t: 'E', a: null, x: 86, y: 74, s: 1.3, hub: 'KeyE' },
+  { id: 'view', t: '視', a: null, x: 96, y: 52, s: .85, hub: 'KeyV' },
+  { id: 'esc', t: '❚❚', a: null, x: 95, y: 9, s: .8, all: 'Escape' },
+  { id: 'full', t: '⛶', a: null, x: 87, y: 9, s: .8, all: 'full' },
+];
+const TU = { el: null, on: false, edit: false, joy: null, look: null, held: {}, axis: { x: 0, y: 0 } };
+function touchDevice() { try { return ('ontouchstart' in window) || navigator.maxTouchPoints > 0 || (window.matchMedia && matchMedia('(pointer: coarse)').matches); } catch (e) { return false; } }
+function touchWanted() { const m = META.touch.mode; return m === 'on' || (m === 'auto' && touchDevice()); }
+function tCode(a) { return SET.bind[a] != null ? SET.bind[a] : BIND_DEF[a]; }
+function tPress(a, down) {                                              // 觸控按鈕 → 遊戲按鍵（走和滑鼠綁定相同的路徑）
+  const c = tCode(a); if (c == null) return;
+  if (down) { if (TU.held[a]) return; TU.held[a] = 1; PK.add(c); try { aud(); window.keyCode = c; window.key = ''; keyPressed(); } catch (e) {} }
+  else { TU.held[a] = 0; PK.delete(c); }
+}
+function tKey(code, down) {                                             // 臥室／系統按鍵：送出真正的鍵盤事件
+  if (code === 'full') { if (down) { try { const d = document.documentElement; (document.fullscreenElement ? document.exitFullscreen() : (d.requestFullscreen || d.webkitRequestFullscreen).call(d)); } catch (e) {} } return; }
+  const key = code === 'Escape' ? 'Escape' : code === 'Space' ? ' ' : code.replace('Key', '').toLowerCase(), kc = { Escape: 27, Space: 32, KeyE: 69, KeyV: 86 }[code] || 0;
+  try { const ev = new KeyboardEvent(down ? 'keydown' : 'keyup', { key, code, bubbles: true, cancelable: true });
+    Object.defineProperty(ev, 'keyCode', { get: () => kc }); Object.defineProperty(ev, 'which', { get: () => kc }); window.dispatchEvent(ev); } catch (e) {}
+}
+function tHubKeys() { return typeof hubKeys !== 'undefined' ? hubKeys : null; }
+function tAxis(x, y) {                                                  // 搖桿 → 左右／上下
+  TU.axis = { x, y }; const dz = .32, inHub = st === 'hub', z3 = st === 'z3';
+  const L = x < -dz, Rr = x > dz, U = y < -dz, D = y > dz;
+  if (inHub) { const hk = tHubKeys(); if (hk) { hk.KeyA = L; hk.KeyD = Rr; hk.KeyW = U; hk.KeyS = D; } for (const a of ['left', 'right', 'up', 'down']) if (TU.held[a]) tPress(a, false); return; }
+  const want = { left: L, right: Rr, up: z3 && U, down: z3 && D };
+  for (const a in want) if (want[a] && !TU.held[a]) tPress(a, true); else if (!want[a] && TU.held[a]) tPress(a, false);
+}
+function touchBuild() {
+  if (TU.el || typeof document === 'undefined' || !document.createElement || !document.head) return;
+  const st0 = document.createElement('style');
+  st0.textContent = `#tui{position:fixed;inset:0;z-index:60;pointer-events:none;user-select:none;-webkit-user-select:none;touch-action:none}
+  #tui .tb{position:absolute;border-radius:50%;display:flex;align-items:center;justify-content:center;font:bold 22px sans-serif;color:#fff;background:rgba(20,16,40,.55);border:2px solid rgba(255,255,255,.55);pointer-events:auto;transform:translate(-50%,-50%);touch-action:none;text-shadow:0 1px 3px #000}
+  #tui .tb.on{background:rgba(255,210,74,.6);border-color:#fff}
+  #tui .joy{position:absolute;left:0;top:35%;width:45%;height:65%;pointer-events:auto;touch-action:none}
+  #tui .base{position:absolute;width:120px;height:120px;border-radius:50%;border:2px solid rgba(255,255,255,.45);background:rgba(20,16,40,.35);transform:translate(-50%,-50%);display:none}
+  #tui .knob{position:absolute;width:54px;height:54px;border-radius:50%;background:rgba(255,255,255,.55);transform:translate(-50%,-50%);display:none}
+  #tui .look{position:absolute;right:0;top:0;width:55%;height:100%;pointer-events:auto;touch-action:none;display:none}
+  #tui.edit .tb{border-style:dashed;background:rgba(90,200,255,.45)}
+  #tui .editbar{position:absolute;left:50%;top:12px;transform:translateX(-50%);pointer-events:auto;display:none;gap:8px;background:rgba(10,8,20,.85);padding:8px 12px;border-radius:8px;color:#fff;font:14px sans-serif}
+  #tui.edit .editbar{display:flex}
+  #tui .rot{position:fixed;inset:0;background:#0a0814;color:#fff;display:none;align-items:center;justify-content:center;font:18px sans-serif;text-align:center;pointer-events:auto;z-index:70}`;
+  document.head.appendChild(st0);
+  const el = document.createElement('div'); el.id = 'tui'; document.body.appendChild(el); TU.el = el;
+  el.innerHTML = `<div class="look"></div><div class="joy"><div class="base"></div><div class="knob"></div></div>
+    <div class="editbar">拖曳按鈕調整位置　<button id="tui-reset">重設</button><button id="tui-done">完成</button></div>
+    <div class="rot">📱↻<br>請把手機轉成橫向<br><span style="font-size:13px;opacity:.7">（橫向畫面才放得下遊戲與按鈕）</span></div>`;
+  for (const b of TBTN) { const d = document.createElement('div'); d.className = 'tb'; d.dataset.id = b.id; d.textContent = b.t; el.appendChild(d); b.el = d; tBtnEvents(b); }
+  const joy = el.querySelector('.joy'), base = el.querySelector('.base'), knob = el.querySelector('.knob');
+  const jStart = e => { e.preventDefault(); e.stopPropagation(); const tt = e.changedTouches[0]; TU.joy = { id: tt.identifier, x: tt.clientX, y: tt.clientY };
+    base.style.display = knob.style.display = 'block'; base.style.left = knob.style.left = tt.clientX + 'px'; base.style.top = knob.style.top = tt.clientY + 'px'; };
+  const jMove = e => { if (!TU.joy) return; for (const tt of e.changedTouches) if (tt.identifier === TU.joy.id) { e.preventDefault(); e.stopPropagation();
+      let dx = tt.clientX - TU.joy.x, dy = tt.clientY - TU.joy.y; const r = 56 * META.touch.size, L = Math.hypot(dx, dy); if (L > r) { dx *= r / L; dy *= r / L; }
+      knob.style.left = TU.joy.x + dx + 'px'; knob.style.top = TU.joy.y + dy + 'px'; tAxis(dx / r, dy / r); } };
+  const jEnd = e => { if (!TU.joy) return; for (const tt of e.changedTouches) if (tt.identifier === TU.joy.id) { TU.joy = null; base.style.display = knob.style.display = 'none'; tAxis(0, 0); } };
+  joy.addEventListener('touchstart', jStart, { passive: false }); joy.addEventListener('touchmove', jMove, { passive: false }); joy.addEventListener('touchend', jEnd); joy.addEventListener('touchcancel', jEnd);
+  const look = el.querySelector('.look');                                 // 臥室：右半邊滑動轉視角
+  look.addEventListener('touchstart', e => { e.preventDefault(); const tt = e.changedTouches[0]; TU.look = { id: tt.identifier, x: tt.clientX, y: tt.clientY, t: performance.now(), mx: 0 }; }, { passive: false });
+  look.addEventListener('touchmove', e => { if (!TU.look) return; for (const tt of e.changedTouches) if (tt.identifier === TU.look.id) { e.preventDefault();
+      const dx = tt.clientX - TU.look.x, dy = tt.clientY - TU.look.y; TU.look.x = tt.clientX; TU.look.y = tt.clientY; TU.look.mx += Math.abs(dx) + Math.abs(dy);
+      try { const k = 0.006 * (typeof hubSens === 'function' ? hubSens() : 1);
+        if (hubFirstPerson) { hubFpTargetYaw -= dx * k; hubFpTargetPitch = Math.max(-1.22, Math.min(1.22, hubFpTargetPitch - dy * k)); }
+        else { hubMouseParallax.tx = Math.max(-.6, Math.min(.6, hubMouseParallax.tx + dx * .004)); hubMouseParallax.ty = Math.max(-.3, Math.min(.3, hubMouseParallax.ty + dy * .003)); } } catch (err) {} } }, { passive: false });
+  look.addEventListener('touchend', e => { if (TU.look && TU.look.mx < 10 && performance.now() - TU.look.t < 300) tKey('KeyE', true); TU.look = null; });   // 輕點＝互動
+  el.querySelector('#tui-done').onclick = () => { TU.edit = false; el.classList.remove('edit'); saveGame(); };
+  el.querySelector('#tui-reset').onclick = () => { META.touch.pos = {}; touchLayout(); saveGame(); };
+  document.addEventListener('touchmove', e => { if (TU.on && st !== 'hub' && !SET.open && !(typeof hubModalOpen !== 'undefined' && hubModalOpen)) e.preventDefault(); }, { passive: false });   // 遊戲中不讓頁面捲動
+  const mv = document.querySelector('meta[name=viewport]'); if (mv) mv.content = 'width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover';
+  touchLayout();
+}
+function tBtnEvents(b) {
+  const d = b.el;
+  d.addEventListener('touchstart', e => { e.preventDefault(); e.stopPropagation();
+    if (TU.edit) { const tt = e.changedTouches[0]; b.drag = { id: tt.identifier }; return; }
+    d.classList.add('on'); b.down = true;
+    if (b.all) tKey(b.all, true); else if (st === 'hub' && b.hub) tKey(b.hub, true); else if (b.a) tPress(b.a, true);
+  }, { passive: false });
+  d.addEventListener('touchmove', e => { if (!TU.edit || !b.drag) return; e.preventDefault(); e.stopPropagation(); const tt = e.changedTouches[0];
+    META.touch.pos[b.id] = [Math.max(3, Math.min(97, tt.clientX / innerWidth * 100)), Math.max(3, Math.min(97, tt.clientY / innerHeight * 100))]; touchLayout(); }, { passive: false });
+  const end = e => { e.preventDefault(); e.stopPropagation(); b.drag = null; if (!b.down) return; b.down = false; d.classList.remove('on');
+    if (b.all) tKey(b.all, false); else if (st === 'hub' && b.hub) tKey(b.hub, false); else if (b.a) tPress(b.a, false); };
+  d.addEventListener('touchend', end, { passive: false }); d.addEventListener('touchcancel', end, { passive: false });
+}
+function touchLayout() {
+  if (!TU.el) return; const sz = META.touch.size, base = Math.min(innerWidth, innerHeight) * .15;
+  for (const b of TBTN) { const p = META.touch.pos[b.id] || [b.x, b.y], s = Math.round(base * b.s * sz); Object.assign(b.el.style, { left: p[0] + '%', top: p[1] + '%', width: s + 'px', height: s + 'px', fontSize: Math.round(s * .38) + 'px', opacity: TU.edit ? 1 : META.touch.alpha }); }
+  TU.el.querySelector('.base').style.width = TU.el.querySelector('.base').style.height = Math.round(120 * sz) + 'px';
+}
+function touchTick() {                                                  // 依目前畫面顯示該出現的按鈕
+  const want = touchWanted(); if (want && !TU.el) touchBuild(); if (!TU.el) return;
+  TU.on = want; TU.el.style.display = want ? 'block' : 'none'; if (!want) return;
+  const inHub = st === 'hub', play = ['battle', 'nb', 'run', 'z3', 'tr'].includes(st), hubModal = typeof hubModalOpen !== 'undefined' && hubModalOpen;
+  const portrait = innerHeight > innerWidth * 1.1; TU.el.querySelector('.rot').style.display = portrait && !TU.edit ? 'flex' : 'none';
+  for (const b of TBTN) { const show = TU.edit ? (b.game || b.hub || b.all) : SET.open ? b.id === 'esc' : b.all ? true : inHub ? !!b.hub && !hubModal : play && b.game && (b.id !== 'parry' || canParry());
+    b.el.style.display = show ? 'flex' : 'none'; }
+  TU.el.querySelector('.joy').style.display = !SET.open && !TU.edit && (play || (inHub && !hubModal)) ? 'block' : 'none';
+  TU.el.querySelector('.look').style.display = !SET.open && !TU.edit && inHub && !hubModal ? 'block' : 'none';
+  if (!play && !inHub) for (const a in TU.held) if (TU.held[a]) tPress(a, false);
+}
+if (typeof window !== 'undefined' && window.addEventListener) { window.addEventListener('resize', () => touchLayout()); setInterval(() => { try { touchTick(); } catch (e) {} }, 150); }
+
+// ---------- 設定 → 觸控 ----------
+const _setRenderT = setRender;
+setRender = function () {
+  _setRenderT();
+  if (!SET.el) return;
+  const tabs = SET.el.querySelector('.tabs') || (SET.el.querySelector('.tab') && SET.el.querySelector('.tab').parentElement);
+  if (tabs && !tabs.querySelector('[data-t="touch"]')) { const b = document.createElement('button'); b.className = 'tab' + (SET.tab === 'touch' ? ' on' : ''); b.dataset.t = 'touch'; b.textContent = '觸控'; b.onclick = () => { SET.tab = 'touch'; SET.wait = null; setRender(); }; tabs.appendChild(b); }
+  if (SET.tab !== 'touch') return;
+  if (tabs) tabs.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x.dataset.t === 'touch'));
+  const body = SET.el.querySelector('.body'), T0 = META.touch;
+  body.innerHTML = `<div class="row"><span>觸控按鈕</span><span>${[['auto', '自動（手機／平板才顯示）'], ['on', '開啟'], ['off', '關閉']].map(([k, n]) => `<button class="btn ${T0.mode === k ? 'gold' : ''}" data-tm="${k}">${n}</button>`).join(' ')}</span></div>
+    <div class="row"><span>按鈕大小</span><input type="range" min="60" max="160" value="${Math.round(T0.size * 100)}" id="t-size"><span id="t-sizev" style="width:44px;text-align:right">${Math.round(T0.size * 100)}%</span></div>
+    <div class="row"><span>按鈕透明度</span><input type="range" min="20" max="100" value="${Math.round(T0.alpha * 100)}" id="t-alpha"><span id="t-alphav" style="width:44px;text-align:right">${Math.round(T0.alpha * 100)}%</span></div>
+    <div class="row"><span>按鈕位置</span><span><button class="btn" id="t-edit">拖曳調整位置</button> <button class="btn" id="t-reset">恢復預設</button></span></div>
+    <div class="note">左下：虛擬搖桿（第三章可以前後移動）。右側：斬＝普攻、跳、鳳＝火鳳凰、閃＝閃避、擋＝格擋（第一章通關後出現）。<br>臥室：搖桿走路、右半邊滑動轉視角、輕點或按 E 互動、「視」切換第一／第三人稱。<br>漫畫、對話、答題、選卡：直接點畫面。右上「❚❚」打開設定，「⛶」切換全螢幕。</div>`;
+  body.querySelectorAll('[data-tm]').forEach(b => b.onclick = () => { T0.mode = b.dataset.tm; saveGame(); touchTick(); setRender(); });
+  const sz = body.querySelector('#t-size'); sz.oninput = () => { T0.size = sz.value / 100; body.querySelector('#t-sizev').textContent = sz.value + '%'; touchLayout(); saveGame(); };
+  const al = body.querySelector('#t-alpha'); al.oninput = () => { T0.alpha = al.value / 100; body.querySelector('#t-alphav').textContent = al.value + '%'; touchLayout(); saveGame(); };
+  body.querySelector('#t-edit').onclick = () => { if (!TU.el) touchBuild(); if (T0.mode === 'off') T0.mode = 'on'; TU.edit = true; TU.el.classList.add('edit'); setOpen(false); touchTick(); touchLayout(); };
+  body.querySelector('#t-reset').onclick = () => { T0.pos = {}; touchLayout(); saveGame(); };
+};
